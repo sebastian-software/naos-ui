@@ -14,7 +14,7 @@ npm package of that name). See
 if you used them from Naos 1.x.
 
 **Stability: experimental.** Under active design; breaking changes to component
-APIs may land in minor 1.x releases and are explicitly flagged in
+APIs may land in minor 2.x releases and are explicitly flagged in
 `CHANGELOG.md`.
 
 Import each element you use from its own subpath. Each module registers its
@@ -25,9 +25,9 @@ import "@naos-ui/primitives/dialog"
 import "@naos-ui/primitives/tooltip"
 ```
 
-The package entry registers every element at once, which is about 56 kB
-min+gzip against about 11 kB for `dialog` or `popover` alone. Use it only when a page really
-needs all of them, such as a component gallery:
+The package entry registers every element at once, which is about 66 kB
+min+gzip. `dialog` alone is about 10 kB and `popover` about 12 kB. Use the entry
+only when a page really needs all elements, such as a component gallery:
 
 ```ts
 import "@naos-ui/primitives"

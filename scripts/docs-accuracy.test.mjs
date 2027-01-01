@@ -165,6 +165,34 @@ test("README package list and layer diagram match the release set", () => {
   )
 })
 
+// The docs may name the next major early, like the starter's ranges, so they can
+// change before its release PR. They must not stay on an older one.
+test("security policy, README and stability notes name the current major", () => {
+  const major = Number.parseInt(JSON.parse(read("package.json")).version, 10)
+  const statements = [
+    ["SECURITY.md", read("SECURITY.md")],
+    ["README.md", sectionBetween(read("README.md"), "## Status And Versioning", "\n## ")],
+    [
+      "sites/docs/app/routes/reference/packages.mdx",
+      read("sites/docs/app/routes/reference/packages.mdx"),
+    ],
+    ...javaScriptPackages.flatMap(({ path }) => {
+      const file = `${path}/README.md`
+      const note = read(file).match(/^\*\*Stability: [^]*?(?=\n\n)/m)?.[0]
+      return note ? [[file, note]] : []
+    }),
+  ]
+  assert.ok(statements.length > 10, "expected to find the packages' stability notes")
+  for (const [file, text] of statements) {
+    const named = [...text.matchAll(/\b(\d+)\.x\b/g)].map(([, number]) => Number(number))
+    assert.ok(named.length > 0, `${file} doesn't name the supported major`)
+    assert.ok(
+      named.every((number) => number === major || number === major + 1),
+      `${file} names ${named.join(", ")}.x, but the packages are at ${major}.x`,
+    )
+  }
+})
+
 test("docs site package reference lists every published JavaScript package", () => {
   const reference = read("sites/docs/app/routes/reference/packages.mdx")
 

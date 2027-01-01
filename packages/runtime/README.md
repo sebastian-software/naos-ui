@@ -26,7 +26,7 @@ compiler-managed keyed rows, while all in-flight handler scopes remain tied to
 the kernel and are aborted on disconnect.
 
 **Stability: preview.** The public `@naos-ui/runtime` entry follows semver
-throughout 1.x. `@naos-ui/runtime/internal` is a compiler-facing contract and
+throughout 2.x. `@naos-ui/runtime/internal` is a compiler-facing contract and
 carries no semver promise.
 
 See the [generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md), the [runtime boundary](https://github.com/sebastian-software/naos-ui/blob/main/docs/runtime-boundary.md), and [RFC 0009](https://github.com/sebastian-software/naos-ui/blob/main/docs/rfcs/0009-shared-runtime-kernel.md).

@@ -9,7 +9,7 @@ configurable retry, optimistic `mutate()`, configurable idle eviction, and
 without depending on SWR or React.
 
 **Stability: experimental.** Under active design; breaking changes may land in
-minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
+minor 2.x releases and are explicitly flagged in `CHANGELOG.md`.
 
 ```ts
 import { fetchResource } from "@naos-ui/data"

@@ -55,9 +55,9 @@ attributes, updates text and dynamic attributes, dispatches native
 
 ## Status And Versioning
 
-Naos 1.x ships a coordinated package set under semantic versioning:
+Naos 2.x ships a coordinated package set under semantic versioning:
 
-- **1.x follows semver for all packages (including Preview).** Breaking changes
+- **2.x follows semver for all packages (including Preview).** Breaking changes
   to Preview packages wait for a major release.
 - **Only Experimental packages may break in minors**, and any breaking change
   in an Experimental package is explicitly flagged in [CHANGELOG.md](CHANGELOG.md).
@@ -67,7 +67,7 @@ Naos 1.x ships a coordinated package set under semantic versioning:
 See [Packages](sites/docs/app/routes/reference/packages.mdx#stability-tiers) for
 each package's stability tier.
 
-The current 1.x implementation provides:
+The current implementation provides:
 
 - typed TypeScript authoring API and JSX surface
 - PascalCase function component authoring with kebab-case Custom Element output
@@ -202,8 +202,8 @@ import "@naos-ui/primitives/tooltip"
 ```
 
 The package entry, `import "@naos-ui/primitives"`, registers every element,
-which is about 73 kB min+gzip. Use it only when a page really needs all of
-them, such as a component gallery.
+which is several times the size of a single one. Use it only when a page really
+needs all of them, such as a component gallery.
 
 The package ships eight headless families: dialog, popover, dropdown, menu,
 context menu, hover card, tooltip and toast. For buttons, form controls, tabs

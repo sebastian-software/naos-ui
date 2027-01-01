@@ -6,7 +6,8 @@ over the same native compiler API used by `@naos-ui/vite`.
 ## Commands
 
 ```sh
-naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--dts] [--stdout] [--json] [--pretty]
+naos compile <input> [--dom-backend auto|imperative|template] [--mode development|production|auto] [-o output] [--dts] [--stdout] [--json] [--pretty]
+naos compile <input...> --out-dir <dir> [--dom-backend auto|imperative|template] [--mode development|production|auto] [--dts] [--json] [--pretty]
 naos prerender <input> [-o output] [--props json] [--stdout] [--json] [--pretty]
 naos info [--json] [--pretty]
 naos help [command]
@@ -30,10 +31,23 @@ input module.
 `--dts` also writes the element's type declarations next to `-o`
 (`counter.js` gets `counter.d.ts`, `.mjs` gets `.d.mts`, `.cjs` gets
 `.d.cts`): the element class with typed properties and events, and its
-`HTMLElementTagNameMap` entry. It requires `-o`.
-Use `--json` with `-o` to print a deterministic operation summary to stdout
-while keeping generated JavaScript in files. `--pretty` pretty-prints that JSON
-summary.
+`HTMLElementTagNameMap` entry. It requires `-o` or `--out-dir`.
+Use `--json` with `-o` or `--out-dir` to print a deterministic operation summary
+to stdout while keeping generated JavaScript in files. `--pretty` pretty-prints
+that JSON summary.
+
+`--out-dir` compiles one or more modules in one run. Each output keeps its path
+below the deepest folder all inputs share: `src/a/one.wc.tsx` and
+`src/b/two.wc.tsx` become `a/one.js` and `b/two.js` in the output folder, each
+with its source map. Two inputs that would write the same file are an error.
+`--out-dir` can't be combined with `-o` or `--stdout`. With `--json`, the summary
+has the `outDir` and a `files` array with one entry per module.
+
+`--mode` decides whether the output contains the development checks, such as the
+error for a hydration mismatch and the warning for duplicate list keys.
+`development` keeps them, `production` leaves them out. `auto`, the default,
+writes both and picks one at run time through `import.meta.env.DEV`, which a
+bundler replaces.
 
 `--dom-backend` controls how the compiler constructs client DOM. It defaults to
 `imperative`, the established semantic reference. `template` requires a
@@ -98,16 +112,18 @@ Here `/vendor/naos-runtime/` is a copy of `node_modules/@naos-ui/runtime/dist/`;
 the module imports the same way. Local imports such as `./format.ts` stay as
 written, so they need a bundler or a compiled `.js` file at that URL.
 
-Standalone output also runs in development mode: nothing defines
-`import.meta.env.DEV`, so a hydration mismatch throws instead of falling back
-to a client render. Bundle with `@naos-ui/vite` or `@naos-ui/unplugin` for
-production mode.
+Compile such a module with `--mode production` before you ship it. In the
+default `auto` mode it runs as in development, because nothing defines
+`import.meta.env.DEV` in a plain page: a hydration mismatch throws instead of
+falling back to a client render. In a bundle, `@naos-ui/vite` and
+`@naos-ui/unplugin` take care of the mode.
 
 ## Examples
 
 ```sh
 naos compile src/counter.wc.tsx --dom-backend auto -o dist/counter.js
 naos compile src/counter.wc.tsx -o dist/counter.js --json
+naos compile src/*.wc.tsx --out-dir dist --mode production --dts
 naos prerender src/counter.wc.tsx --props '{"label":"Count"}' --stdout
 naos info --pretty
 ```

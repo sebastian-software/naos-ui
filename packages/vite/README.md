@@ -8,7 +8,7 @@ manifest marks components that also prerender to Declarative Shadow DOM; the
 plugin itself does not write HTML. To ship DSD HTML, call
 `renderDeclarativeShadowDom()` from `@naos-ui/compiler` in a build script.
 
-**Stability: preview.** Follows semver throughout 1.x; breaking changes to
+**Stability: preview.** Follows semver throughout 2.x; breaking changes to
 plugin options wait for a major release.
 
 ```ts

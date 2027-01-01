@@ -7,7 +7,7 @@ wrappers, and a connection-state resource. `convex` is a peer dependency, so
 fetch-only apps never install it.
 
 **Stability: experimental.** Under active design; breaking changes may land in
-minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
+minor 2.x releases and are explicitly flagged in `CHANGELOG.md`.
 
 ```ts ignore
 import { ConvexClient } from "convex/browser"

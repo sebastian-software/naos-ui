@@ -4,7 +4,7 @@
 `.wc.tsx` module, `prerender` static Declarative Shadow DOM HTML, and `info`
 for native binding diagnostics.
 
-**Stability: preview.** Follows semver throughout 1.x; the command surface is
+**Stability: preview.** Follows semver throughout 2.x; the command surface is
 intentionally minimal and breaking changes wait for a major release.
 
 ```sh

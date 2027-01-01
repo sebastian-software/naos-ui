@@ -42,7 +42,7 @@ and Angular in turn.
 
 ---
 
-<sub>Positioning snapshot, July 2026. Naos is a young 1.x compiler toolchain;
+<sub>Positioning snapshot, July 2026. Naos is a young compiler toolchain;
 the tools above are mature, production projects. Claims about them come from
 their own docs. The detailed, sourced versions are the `comparisons/*` pages in
 the Ardo site.</sub>

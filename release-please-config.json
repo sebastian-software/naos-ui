@@ -2,7 +2,6 @@
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
   "release-type": "node",
   "include-component-in-tag": true,
-  "last-release-sha": "b4e5d7f5208b7db3e6476bc084f3ee7a51bbfeb2",
   "packages": {
     ".": {
       "component": "naos-ui",
