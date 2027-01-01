@@ -164,6 +164,37 @@ test("rows smaller than their estimate don't stop a smooth jump before the end",
   }
 })
 
+// Rows smaller than expected move the end of the list up on the way. WebKit can
+// stop there although other rows have moved it down again by then.
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`a smooth jump goes on when it ends where the end of the list was before (${kind})`, async ({
+    page,
+  }) => {
+    const small = [3, 4, 5, 6, 7, 8].map((id) => `.row[data-id^="${id}"]`).join()
+    const css = `${small} { height: 20px !important }`
+    const list = await driverList(page, { kind, measured: true, footer: 0, css })
+    const missed = await list.evaluate(async (list) => {
+      const { box, driver } = list
+      let arrived = false
+      addEventListener("scrollend", () => (arrived = true), true)
+      const stop = () => {
+        const end = box.scrollHeight - box.clientHeight
+        if (arrived || box.scrollTop < end - 1) return
+        arrived = true
+        box.scrollTo({ top: end - 1, behavior: "instant" })
+        document.querySelector("style")!.textContent +=
+          `.row[data-id^="99"] { height: 90px !important }`
+      }
+      addEventListener("scroll", stop, true)
+      driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await list.settle(15)
+      return Math.round(list.lastRowToEnd()) + 0
+    })
+    expect(missed).toBe(0)
+  })
+}
+
 for (const kind of ["container", "window", "scaled"] as const) {
   test(`a smooth jump that replaces another one arrives while rows are added (${kind})`, async ({
     page,

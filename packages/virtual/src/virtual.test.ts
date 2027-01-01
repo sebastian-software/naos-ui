@@ -5611,6 +5611,47 @@ describe("spacing between rows and the pinned end", () => {
     })
   }
 
+  it("goes on to its row when a smooth jump ends where the end of the list was on its way", async () => {
+    for (const kind of KINDS) {
+      // Small rows in the middle move the end up, and tall ones at the end move it down again.
+      const rowSize = (i: number) => (i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40)
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+      // Everything above a window list scrolls, too.
+      const end = () => (kind === "window" ? 100 : 0) + list.contentSize() - 400
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        const nearestEnd = end()
+        list.glideTo(0.98)
+        await list.settle()
+        // WebKit still goes to where the end was.
+        list.scrollBy(nearestEnd - list.position())
+        expect(end() - nearestEnd, kind).toBeGreaterThan(100)
+        await list.settle(true)
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who stops a smooth jump just before the end of the list", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize: 40 })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(0.999)
+        await list.settle(true)
+        expect(list.belowEnd(), kind).toBeCloseTo(40, 0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
   it("reads the CSS zoom again after an animation hid it", async () => {
     for (const kind of KINDS) {
       const list = createRenderedList({ kind, spacing: { gap: 8 }, zoom: 1.25 })
