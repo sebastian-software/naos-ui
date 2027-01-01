@@ -150,15 +150,25 @@ than some local Node.js builds, which bring another version of zlib.
 Lists also work with CSS `zoom` on the scroll container or on anything around
 it, such as the `<body>`. Client rects contain the `zoom`, but sizes and scroll
 positions of elements don't, so these lists used to show the wrong rows or none
-at all. The drivers now divide client rects by `currentCSSZoom`, and for lists on
-the page also the position and size of the page. They read it when the viewport
+at all. The drivers now divide client rects by the `zoom`, and for lists on the
+page also the position and size of the page. They read it when the viewport
 changes size, before a jump and when a scroll ends, but never during a scroll.
-WebKit rounds positions twice with `zoom`, so smooth jumps allow for a bit more
-there. The `scroll-padding` of the page always counts in pixels of the list, so
-rows stay clear of a sticky header that has the same `zoom` as they do. This adds
-about 0.1 kB, and the budgets are now 4.7 kB and 6.2 kB. A `zoom` on the list
-itself, inside its scroll container, isn't covered: the list and the container
-would then count in different pixels everywhere.
+
+The `zoom` is the product of the computed values of the list and everything
+around it. `currentCSSZoom` would be shorter, but WebKit on Linux doesn't have it.
+It also doesn't say whether client rects contain the `zoom`: before Chrome 128
+and Safari 26.4 they didn't, and apps built for an older iOS still get the old
+ones. So the drivers compare the client rect of the list with its `offsetWidth`.
+One case stays wrong: lists on the page in Safari before 26.4, which mixes both
+kinds of pixels in one client rect.
+
+WebKit rounds positions twice with `zoom`, so smooth jumps allow
+for a bit more there. The `scroll-padding` of the page always counts in pixels of
+the list, so rows stay clear of a sticky header that has the same `zoom` as they
+do. A `zoom` on the list itself, inside its scroll container, isn't covered: the
+list and the container would then count in different pixels everywhere. All this
+adds almost 0.2 kB, and the budgets are now 4.7 kB and 6.2 kB, with hardly any
+room left.
 
 ## Related Milestones
 

@@ -267,6 +267,34 @@ for (const [name, options] of Object.entries(LISTS) as [string, Options][]) {
   })
 }
 
+for (const options of [LISTS["in a scroll box"], LISTS["that is scaled"]] as Options[]) {
+  test(`a ${options.kind} list works where client rects don't contain the zoom`, async ({
+    page,
+    browserName,
+  }) => {
+    // As in Safari before 26.4, and in apps built for an older iOS.
+    await page.evaluate(() => {
+      const rectOf = Element.prototype.getBoundingClientRect
+      const zoomOf = (at: Element | null): number =>
+        at ? Number(getComputedStyle(at).zoom) * zoomOf(at.parentElement) : 1
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        const zoom = zoomOf(this)
+        const { x, y, width, height } = rectOf.call(this)
+        return new DOMRect(x / zoom, y / zoom, width / zoom, height / zoom)
+      }
+    })
+    const wrong: Record<string, string[]> = {}
+    for (const [zoom, place] of zooms(options)) {
+      const slack = tolerance(browserName, { ...options, zoom })
+      const css = ".row { margin: 6px }"
+      const list = await driverList(page, { ...options, zoom, place, measured: true, css })
+      wrong[`${zoom}, scroll`] = await scrollAround(list, [0.1, 0.93, 0.45], 1, slack)
+      wrong[`${zoom}, jump`] = await jumpAround(list, JUMPS, slack)
+    }
+    expect(onlyWrong(wrong)).toEqual({})
+  })
+}
+
 for (const kind of ["container", "window"] as const) {
   test(`a jump on a page with zoom keeps its row clear of a sticky header (${kind})`, async ({
     page,

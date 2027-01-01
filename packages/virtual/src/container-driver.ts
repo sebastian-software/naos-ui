@@ -63,6 +63,7 @@ export function containerDriver(
   // Everything here is in pixels of the list. With CSS `zoom`, client rects are
   // in other ones, and so is the scroller if it's the page.
   let zoom = 1
+  let rectZoom = 1
   const unit = (): number => (isRoot ? zoom : 1)
   const readTop = (): number => scroller.scrollTop / unit() || 0
   const [getTop, scrolled, isRunning, ended] = scrollState(readTop, () => zoom)
@@ -93,7 +94,7 @@ export function containerDriver(
   let destroyed = Boolean(signal?.aborted)
 
   function measureGeometry(sameViewport?: boolean): void {
-    if (!sameViewport) zoom = zoomOf(box)
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
       scroller === box &&
@@ -271,10 +272,10 @@ export function containerDriver(
     const { top, height } = element.getBoundingClientRect()
     const viewportTop = isRoot
       ? 0
-      : scroller.getBoundingClientRect().top / zoom + (scroller.clientTop || 0)
+      : scroller.getBoundingClientRect().top / rectZoom + (scroller.clientTop || 0)
     return [
-      top / zoom - viewportTop + readTop(),
-      Math.abs(top) < EXACT_PX && height / zoom,
+      top / rectZoom - viewportTop + readTop(),
+      Math.abs(top) < EXACT_PX && height / rectZoom,
       (element as HTMLElement).offsetHeight,
     ] as const
   }
@@ -335,8 +336,8 @@ export function containerDriver(
     updatePinEnd(getTop())
     measurer?.onScrollEnd()
     lastScrollTop = getTop()
-    // Nothing reports a new `zoom`.
-    if (zoom !== zoomOf(box)) handleResize()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     // What the ResizeObserver still has to report isn't painted either.
     syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     if (refreshOffset()) syncRange(true)

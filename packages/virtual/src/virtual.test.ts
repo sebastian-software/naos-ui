@@ -3772,12 +3772,18 @@ describe("performance hot paths (#540)", () => {
         list.getBoundingClientRect = listRect
         scroller.getBoundingClientRect = scrollerRect
 
-        const styleSpy = vi.fn((el: unknown) => ({
-          overflowY: el === scroller ? "auto" : "visible",
+        const styleSpy = vi.fn()
+        // The CSS `zoom` is read from everything around the list, other styles aren't.
+        const stubStyle = (el: unknown) => ({
+          zoom: "1",
           direction: "ltr",
-        }))
+          get overflowY() {
+            styleSpy(el)
+            return el === scroller ? "auto" : "visible"
+          },
+        })
         Object.assign(win, { innerHeight: 800 })
-        vi.stubGlobal("getComputedStyle", styleSpy)
+        vi.stubGlobal("getComputedStyle", stubStyle)
 
         const layout = measuredLayout(36)
         layout.setLength(300)
@@ -4877,6 +4883,7 @@ describe("spacing between rows and the pinned end", () => {
     landsShort = 0,
     everyRender = true,
     zoom = 1,
+    zoomedRects = true,
   }: {
     kind?: DriverKind
     measured?: boolean
@@ -4898,6 +4905,8 @@ describe("spacing between rows and the pinned end", () => {
     everyRender?: boolean
     /** CSS `zoom` around the list. Everything else here is in pixels of the list. */
     zoom?: number
+    /** Client rects have the `zoom`, as they do since Chrome 128 and Safari 26.4. */
+    zoomedRects?: boolean
   }) {
     const ro = installFakeResizeObserver()
     const css = { gap: 0, before: 0, after: 0, everyOther: 0, padding: 0, ...spacing }
@@ -4951,12 +4960,13 @@ describe("spacing between rows and the pinned end", () => {
         scrollPos = clampScroll(px)
       },
     }
-    Object.defineProperty(list, "currentCSSZoom", {
-      get: () => {
+    vi.stubGlobal("getComputedStyle", (element: unknown) => ({
+      get zoom() {
         zoomReads += 1
-        return zoom
+        return String(element === list ? zoom : 1)
       },
-    })
+    }))
+    const rectZoom = () => (zoomedRects ? zoom : 1)
     // The page has its own pixels.
     const unit = () => (isWindow ? zoom : 1)
     Object.defineProperties(win, {
@@ -4993,13 +5003,17 @@ describe("spacing between rows and the pinned end", () => {
         scrollHeight: { get: () => layOut().size },
         clientHeight: { get: () => viewport },
         offsetHeight: { get: () => viewport },
-        offsetWidth: { get: () => width },
       })
     }
+    Object.defineProperty(list, "offsetWidth", { get: () => width })
     list.getBoundingClientRect = () => {
       reads += 1
-      const top = isWindow ? listTop - scrollPos : 0
-      return { top: top * zoom, height: layOut().size * zoom } as DOMRect
+      const top = (isWindow ? listTop - scrollPos : 0) * rectZoom()
+      return {
+        top,
+        width: width * scale * rectZoom(),
+        height: layOut().size * rectZoom(),
+      } as DOMRect
     }
 
     const layout = measured ? measuredLayout(size) : fixedLayout(size)
@@ -5015,8 +5029,8 @@ describe("spacing between rows and the pinned end", () => {
         const top = listTop + border + layOut().tops.get(element)! - scrollPos
         return {
           // Browsers round positions that are far away.
-          top: (Math.abs(top) > 1e6 ? Math.round(top / 2) * 2 : top) * scale * zoom,
-          height: heightOf(element) * scale * zoom,
+          top: (Math.abs(top) > 1e6 ? Math.round(top / 2) * 2 : top) * scale * rectZoom(),
+          height: heightOf(element) * scale * rectZoom(),
         } as DOMRect
       }
       return element
@@ -5148,6 +5162,10 @@ describe("spacing between rows and the pinned end", () => {
         scrollPos = clampScroll(scrollPos)
         if (isWindow) win.dispatch("resize")
         else ro.deliver([{ target: list }])
+      },
+      /** Changes the viewport height, and doesn't report it yet. */
+      setViewport(px: number) {
+        viewport = px
       },
       setFooter(px: number) {
         footer = px
@@ -5525,11 +5543,17 @@ describe("spacing between rows and the pinned end", () => {
 
   for (const kind of KINDS) {
     it(`scrolls and jumps as usual with CSS zoom (${kind})`, async () => {
-      for (const zoom of [0.9, 1.25, 2]) {
+      for (const [zoom, zoomedRects] of [
+        [0.9, true],
+        [1.25, true],
+        [2, true],
+        [2, false],
+      ] as const) {
         for (const measured of [false, true]) {
-          const name = `${zoom} ${measured}`
+          const name = `${zoom} ${zoomedRects} ${measured}`
           const rowSize = (i: number) => (measured ? 40 + (i % 3) * 8 : 40)
-          const list = createRenderedList({ kind, measured, rowSize, spacing: { gap: 8 }, zoom })
+          const spacing = { gap: 8 }
+          const list = createRenderedList({ kind, measured, rowSize, spacing, zoom, zoomedRects })
           try {
             await list.settle()
             expect(list.gap(), name).toBeCloseTo(8)
@@ -5586,6 +5610,27 @@ describe("spacing between rows and the pinned end", () => {
       }
     })
   }
+
+  it("reads the CSS zoom again after an animation hid it", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, spacing: { gap: 8 }, zoom: 1.25 })
+      try {
+        // A dialog that grows from 80% makes its rows look as if nothing was zoomed.
+        list.setScale(0.8)
+        list.driver.measure()
+        await list.settle()
+        list.setScale(1)
+        list.scrollBy(3000)
+        await list.settle(true)
+        list.scrollBy(3000)
+        await list.settle()
+        expect(list.gap(), kind).toBeCloseTo(8)
+        expect(list.top(list.firstRow()), kind).toBeLessThan(48)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
 
   it("doesn't look for a CSS zoom while the reader scrolls", async () => {
     for (const kind of KINDS) {

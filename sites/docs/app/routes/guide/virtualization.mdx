@@ -567,7 +567,8 @@ content above it that grows or shrinks is picked up with the next scroll.
 
 CSS `zoom` works on the scroll container and on anything around it, such as the
 `<body>`, but not on a list inside its scroll container. When the `zoom` changes
-later, the list follows after the next scroll.
+later, the list follows after the next scroll. Lists that scroll with the page
+need Safari 26.4 or newer for it.
 
 Lists with an `estimate`, and chats that scroll with the page, can send
 `ResizeObserver loop completed with undelivered notifications.` to

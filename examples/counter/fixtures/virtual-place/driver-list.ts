@@ -120,12 +120,19 @@ export function mountDriverList(
   }
 
   // All distances are in pixels of the list, without CSS `zoom`.
-  const zoomOf = (element: Element): number =>
-    (element as Element & { currentCSSZoom?: number }).currentCSSZoom ?? 1
+  /** How many pixels of client rects a pixel of the list is, in any browser. */
+  const zoomOf = (): number => {
+    const ruler = document.createElement("div")
+    ruler.style.cssText = "position:fixed;width:1000px"
+    list.append(ruler)
+    const { width } = ruler.getBoundingClientRect()
+    ruler.remove()
+    return width / 1000
+  }
   const viewTop = (): number => (onPage ? 0 : box.getBoundingClientRect().top)
-  const viewEnd = (): number => viewTop() + box.clientHeight * (onPage ? 1 : zoomOf(box))
+  const viewEnd = (): number => viewTop() + box.clientHeight * (onPage ? 1 : zoomOf())
   const rowTop = (id: number): number =>
-    ((elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()) / zoomOf(list)
+    ((elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()) / zoomOf()
   return {
     driver,
     box,
@@ -142,9 +149,9 @@ export function mountDriverList(
     /** How far a row is from the start and the end of the viewport. Negative if it sticks out. */
     gaps(id: number): [start: number, end: number] {
       const row = elements.get(id)?.getBoundingClientRect()
-      const view = box.getBoundingClientRect()
-      const zoom = zoomOf(list)
       if (!row) return [Number.NaN, Number.NaN]
+      const view = box.getBoundingClientRect()
+      const zoom = zoomOf()
       if (columns === "rtl") return [(view.right - row.right) / zoom, (row.left - view.left) / zoom]
       if (columns) return [(row.left - view.left) / zoom, (view.right - row.right) / zoom]
       return [(row.top - viewTop()) / zoom, (viewEnd() - row.bottom) / zoom]
@@ -167,11 +174,11 @@ export function mountDriverList(
     /** How far the end of the last row is below the end of the viewport. */
     lastRowToEnd(): number {
       const row = elements.get(items.at(-1)!.id)
-      return ((row?.getBoundingClientRect().bottom ?? Number.NaN) - viewEnd()) / zoomOf(list)
+      return ((row?.getBoundingClientRect().bottom ?? Number.NaN) - viewEnd()) / zoomOf()
     },
     /** How far the end of the list is below the end of the viewport. */
     distanceToEnd(): number {
-      return (list.getBoundingClientRect().bottom - viewEnd()) / zoomOf(list)
+      return (list.getBoundingClientRect().bottom - viewEnd()) / zoomOf()
     },
   }
 }

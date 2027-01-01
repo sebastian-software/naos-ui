@@ -186,10 +186,14 @@ for (const [name, options] of Object.entries({ ...ROWS, ...ON_PAGE })) {
 
       const getStyle = window.getComputedStyle
       const counts = { reads: 0, resizes: 0 }
-      window.getComputedStyle = (element, pseudo) => {
-        if (element === box) counts.reads += 1
-        return getStyle(element, pseudo)
-      }
+      // The end of a scroll does read the CSS `zoom`.
+      window.getComputedStyle = (element, pseudo) =>
+        new Proxy(getStyle(element, pseudo), {
+          get(style, name) {
+            if (element === box && String(name).startsWith("scrollPadding")) counts.reads += 1
+            return Reflect.get(style, name, style) as unknown
+          },
+        })
       const rows = new ResizeObserver(() => (counts.resizes += 1))
       rows.observe(document.querySelector("[data-list]")!)
       await frame()

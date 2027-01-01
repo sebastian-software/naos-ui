@@ -95,6 +95,7 @@ export function scaledContainerDriver(
   // Everything here is in pixels of the list. With CSS `zoom`, client rects are
   // in other ones, and so is the scroller if it's the page.
   let zoom = 1
+  let rectZoom = 1
   const unit = (): number => (isRoot ? zoom : 1)
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) /
@@ -435,7 +436,7 @@ export function scaledContainerDriver(
   }
 
   function measureGeometry(sameViewport = false): void {
-    if (!sameViewport) zoom = zoomOf(box)
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
     const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) / unit() || 0
     if (sameViewport) {
       viewportSize = rawSize
@@ -733,24 +734,24 @@ export function scaledContainerDriver(
     const view = isRoot ? undefined : scroller.getBoundingClientRect()
     // From the scroller's padding edge (borders and a leading scrollbar aren't
     // scrolled content), on the inline-start side, which is the right in RTL.
-    const left = view ? view.left / zoom + (scroller.clientLeft || 0) : 0
+    const left = view ? view.left / rectZoom + (scroller.clientLeft || 0) : 0
     const right = view
-      ? view.right / zoom -
+      ? view.right / rectZoom -
         Math.max(
           0,
           (scroller.offsetWidth || 0) - (scroller.clientWidth || 0) - (scroller.clientLeft || 0),
         )
       : scroller.clientWidth / unit()
-    const top = view ? view.top / zoom + (scroller.clientTop || 0) : 0
+    const top = view ? view.top / rectZoom + (scroller.clientTop || 0) : 0
     const start = !horizontal
-      ? rect.top / zoom - top
+      ? rect.top / rectZoom - top
       : rtl
-        ? right - rect.right / zoom
-        : rect.left / zoom - left
+        ? right - rect.right / rectZoom
+        : rect.left / rectZoom - left
     const { offsetWidth, offsetHeight } = element as HTMLElement
     return [
       start + readScroll(),
-      Math.abs(start) < EXACT_PX && (horizontal ? rect.width : rect.height) / zoom,
+      Math.abs(start) < EXACT_PX && (horizontal ? rect.width : rect.height) / rectZoom,
       horizontal ? offsetWidth : offsetHeight,
     ] as const
   }
@@ -856,8 +857,8 @@ export function scaledContainerDriver(
       scrollToIndex(jump.row, { align: jump.align, behavior: "instant" }, true)
     }
     lastScroll = getScroll()
-    // Nothing reports a new `zoom`.
-    if (zoom !== zoomOf(box)) handleResize()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     // What the ResizeObserver still has to report isn't painted either.
     syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     const offsetChanged = refreshOffset()

@@ -49,6 +49,7 @@ export function windowDriver(
   // Everything here is in pixels of the list. With CSS `zoom`, on the `<body>` for
   // example, client rects and the page are in other ones.
   let zoom = 1
+  let rectZoom = 1
   const readY = (): number => win?.scrollY / zoom || 0
   const [getY, scrolled, isRunning, ended] = scrollState(readY, () => zoom)
   const box = boxOf(container)
@@ -93,7 +94,7 @@ export function windowDriver(
   }
 
   function measureGeometry(sameViewport = false): void {
-    if (!sameViewport) zoom = zoomOf(box)
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
     viewportSize = win?.innerHeight / zoom || 0
     if (docEl && !sameViewport) [padStart, padEnd] = scrollPadding(docEl, viewportSize)
   }
@@ -258,8 +259,8 @@ export function windowDriver(
   function measure(element: Element) {
     const { top, height } = element.getBoundingClientRect()
     return [
-      top / zoom + readY(),
-      Math.abs(top) < EXACT_PX && height / zoom,
+      top / rectZoom + readY(),
+      Math.abs(top) < EXACT_PX && height / rectZoom,
       (element as HTMLElement).offsetHeight,
     ] as const
   }
@@ -318,8 +319,8 @@ export function windowDriver(
     updatePinEnd(getY())
     measurer?.onScrollEnd()
     lastScrollY = getY()
-    // Nothing reports a new `zoom`.
-    if (zoom !== zoomOf(box)) handleResize()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     if (refreshOffset()) syncRange(true)
     syncSpacing(start)
   }
