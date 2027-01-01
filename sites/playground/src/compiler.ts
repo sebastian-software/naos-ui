@@ -20,7 +20,7 @@ export type PlaygroundDiagnostic = {
 }
 
 export type PlaygroundTransform =
-  | { ok: true; coreVersion: string; code: string; tagName: string }
+  | { ok: true; code: string; tagName: string }
   | { ok: false; message: string; diagnostics: PlaygroundDiagnostic[] }
 
 type WasmExports = {
@@ -32,7 +32,6 @@ type WasmExports = {
 
 type TransformResponse = {
   ok: boolean
-  coreVersion?: string
   message?: string
   diagnostics?: PlaygroundDiagnostic[]
   // Core serde serialization is snake_case.
@@ -159,7 +158,6 @@ function parseResponse(responseText: string): PlaygroundTransform {
   if (response.ok && response.result) {
     return {
       ok: true,
-      coreVersion: response.coreVersion ?? "",
       code: response.result.code,
       tagName: response.result.tag_name,
     }
