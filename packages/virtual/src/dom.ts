@@ -27,6 +27,15 @@ export function boxOf(list: Element): Element {
   return box as Element
 }
 
+/**
+ * Whether a list isn't rendered. One without a box of its own looks for it
+ * again: a closed `<Show>` hides its wrapper, while `box`, from when that was
+ * open, is around the `<Show>`.
+ */
+export function isHiddenList(list: Element, box: Element): boolean {
+  return (box === list ? box : boxOf(list)).checkVisibility?.() === false
+}
+
 /** The size of a box, to tell whether a ResizeObserver still has to report it. */
 export function sizeOf(box: Element): string {
   const { offsetWidth, offsetHeight } = box as HTMLElement

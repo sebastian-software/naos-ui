@@ -1,4 +1,4 @@
-import { boxOf, syncSpacer } from "./dom.js"
+import { boxOf, isHiddenList, syncSpacer } from "./dom.js"
 import { scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
@@ -50,7 +50,7 @@ export function windowDriver(
   const [getY, scrolled, isRunning, ended] = scrollState(readY)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll the page. */
-  const isHidden = (): boolean => box.checkVisibility?.() === false
+  const isHidden = (): boolean => isHiddenList(container, box)
 
   let start = 0
   let end = 0

@@ -595,6 +595,33 @@ for (const kind of ["container", "window", "scaled"] as const) {
     }
   })
 
+  test(`a list next to other elements keeps its row sizes while a \`<Show>\` is closed (${kind})`, async ({
+    page,
+  }) => {
+    const handle = await driverList(page, kind, { measured: true, rowsIn: "wrapper" })
+    const result = await handle.evaluate(async (list) => {
+      // The list has no box of its own, and the closed `<Show>` hides only the rows.
+      const wrapper = document.querySelector<HTMLElement>("[data-list]")!
+      const jump = async () => {
+        list.driver.scrollToIndex(500, { align: "start" })
+        await list.settle()
+        return { top: list.rowTop(500), total: list.driver.total }
+      }
+      list.set(Array.from({ length: 1000 }, (_, id) => ({ id })))
+      await list.settle()
+      const before = await jump()
+      wrapper.style.display = "none"
+      await list.settle()
+      wrapper.style.display = "contents"
+      await list.settle()
+      const total = list.driver.total
+      return { before, total, after: await jump() }
+    })
+    expect(Math.abs(result.before.top)).toBeLessThanOrEqual(1)
+    expect(result.total).toBe(result.before.total)
+    expect(Math.abs(result.after.top)).toBeLessThanOrEqual(1)
+  })
+
   test(`rows added to a hidden list leave the content around it alone (${kind})`, async ({
     page,
   }) => {

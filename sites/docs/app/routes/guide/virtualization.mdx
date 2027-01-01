@@ -524,6 +524,11 @@ sideways.
 * Set `overflow-x: auto` on the list for `scroller: "self"`, or on an element
   around it for `scroller: "parent"`. The page can't be the scroll container, so
   the compiler rejects `scroller: "window"`. It also rejects tables and grids.
+* Space the items with `gap`, or with `margin` on the items. `size` and
+  `estimate` are the width of one item without it, see
+  [Spacing Between Rows](#spacing-between-rows).
+* Jumps, `anchor: "end"` and [items that come and go](#changes-above-the-reader)
+  before the reader work as in a vertical list.
 * If nothing in the list takes focus, set `tabindex="0"` on the scroll container.
   Otherwise it can't be scrolled with the keyboard in Safari.
 * A row can't contain another `<For>`. For a horizontal list in the rows of a

@@ -1,5 +1,6 @@
 import {
   boxOf,
+  isHiddenList,
   isVirtualOff,
   resolveHorizontalScroller,
   resolveScroller,
@@ -90,6 +91,9 @@ export function scaledContainerDriver(
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
   let rtl = false
+  // The target of a smooth scroll in RTL, how long the content was when it
+  // started, and where it landed; see `followRtlJump()`.
+  let rtlJump: [target: number, size: number, landed?: number] | undefined
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
   const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
@@ -103,7 +107,23 @@ export function scaledContainerDriver(
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
-    scrolled(px, behavior, scroller)
+    rtlJump = scrolled(px, behavior, scroller) && rtl ? [px, scroller.scrollWidth] : undefined
+  }
+
+  /**
+   * In RTL, Chromium and WebKit miss the target of a smooth scroll by what the
+   * content grew on the way: they count from its other end. Call on every
+   * scroll, as the content can go on growing after the last one.
+   */
+  function followRtlJump(px: number): void {
+    if (rtlJump && Math.abs(px - rtlJump[0] - scroller.scrollWidth + rtlJump[1]) < 1) {
+      rtlJump[2] = px
+    }
+  }
+
+  /** Once a smooth scroll has ended, goes from where it landed to its target. */
+  function reachRtlTarget(): void {
+    if (rtlJump && rtlJump[2] !== rtlJump[0] && rtlJump[2] === getScroll()) setScroll(rtlJump[0])
   }
 
   let start = 0
@@ -300,7 +320,7 @@ export function scaledContainerDriver(
 
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll what's around it. */
-  const isHidden = (): boolean => box.checkVisibility?.() === false
+  const isHidden = (): boolean => isHiddenList(container, box)
 
   /** Pins the scaled logical position to the list end and scrolls there after the render. */
   function scheduleEnd(afterFlush = false): void {
@@ -697,7 +717,11 @@ export function scaledContainerDriver(
   const hooks = {
     horizontal,
     isHidden,
-    isRunning,
+    isRunning() {
+      // Without a `scrollend`, this call is what notices the end of a scroll.
+      reachRtlTarget()
+      return isRunning()
+    },
     getScrollOffset: readerPosition,
     getMaxScrollOffset: () => (isScaled() ? Infinity : renderedMaxScroll() - containerOffset),
     setScrollOffset(px: number, correction?: number) {
@@ -758,6 +782,7 @@ export function scaledContainerDriver(
     if (destroyed) return
     scrollOverride = null
     const current = getScroll()
+    followRtlJump(current)
     if (current !== lastScroll) direction = current > lastScroll ? 1 : -1
     updatePinEnd(current)
     lastScroll = current
@@ -772,7 +797,10 @@ export function scaledContainerDriver(
    * follow, so nothing moves on screen.
    */
   function handleScrollEnd(): void {
-    if (destroyed || !ended()) return
+    if (destroyed) return
+    reachRtlTarget()
+    if (!ended()) return
+    rtlJump = undefined
     smoothTarget = null
     updatePinEnd(getScroll())
     measurer?.onScrollEnd()
