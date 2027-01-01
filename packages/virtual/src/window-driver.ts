@@ -1,4 +1,4 @@
-import { boxOf, isHiddenList, syncSpacer } from "./dom.js"
+import { boxOf, isHiddenList, syncSpacer, zoomOf } from "./dom.js"
 import { scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
@@ -46,8 +46,12 @@ export function windowDriver(
     docEl.style.overflowAnchor = "none"
   }
 
-  const readY = (): number => win?.scrollY || 0
-  const [getY, scrolled, isRunning, ended] = scrollState(readY)
+  // Everything here is in pixels of the list. With CSS `zoom`, on the `<body>` for
+  // example, client rects and the page are in other ones.
+  let zoom = 1
+  let rectZoom = 1
+  const readY = (): number => win?.scrollY / zoom || 0
+  const [getY, scrolled, isRunning, ended] = scrollState(readY, () => zoom)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll the page. */
   const isHidden = (): boolean => isHiddenList(container, box)
@@ -90,7 +94,8 @@ export function windowDriver(
   }
 
   function measureGeometry(sameViewport = false): void {
-    viewportSize = win?.innerHeight || 0
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
+    viewportSize = win?.innerHeight / zoom || 0
     if (docEl && !sameViewport) [padStart, padEnd] = scrollPadding(docEl, viewportSize)
   }
 
@@ -129,7 +134,8 @@ export function windowDriver(
   function maxDocumentScroll(): number {
     const doc = container.ownerDocument
     const scrollEl = doc?.scrollingElement === undefined ? docEl : doc.scrollingElement
-    return (scrollEl?.scrollHeight ?? Infinity) - (scrollEl?.clientHeight || viewportSize)
+    const viewport = scrollEl?.clientHeight || viewportSize * zoom
+    return ((scrollEl?.scrollHeight ?? Infinity) - viewport) / zoom
   }
 
   /** Whether the list stays at its end: with `top` as the position, or as where a jump goes. */
@@ -200,7 +206,7 @@ export function windowDriver(
    */
   function scrollWindowTo(top: number, behavior: ScrollBehavior = "instant"): boolean {
     const next = Math.max(0, top)
-    if (typeof win?.scrollTo === "function") win.scrollTo({ top: next, behavior })
+    if (typeof win?.scrollTo === "function") win.scrollTo({ top: next * zoom, behavior })
     return scrolled(next, behavior, docEl)
   }
 
@@ -253,8 +259,8 @@ export function windowDriver(
   function measure(element: Element) {
     const { top, height } = element.getBoundingClientRect()
     return [
-      top + readY(),
-      Math.abs(top) < EXACT_PX && height,
+      top / rectZoom + readY(),
+      Math.abs(top) < EXACT_PX && height / rectZoom,
       (element as HTMLElement).offsetHeight,
     ] as const
   }
@@ -313,6 +319,8 @@ export function windowDriver(
     updatePinEnd(getY())
     measurer?.onScrollEnd()
     lastScrollY = getY()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     if (refreshOffset()) syncRange(true)
     syncSpacing(start)
   }
@@ -406,8 +414,8 @@ export function windowDriver(
     if (count === 0) return
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align: NaosVirtualScrollAlign = scrollOptions?.align ?? "nearest"
-    refreshOffset()
     measureGeometry()
+    refreshOffset()
     syncSpacing(start, true)
     const target = targetOffsetForIndex(clamped, align)
     if (target === null) return syncRange(true)

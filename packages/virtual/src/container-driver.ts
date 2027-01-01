@@ -1,4 +1,12 @@
-import { boxOf, isHiddenList, isVirtualOff, resolveScroller, sizeOf, syncSpacer } from "./dom.js"
+import {
+  boxOf,
+  isHiddenList,
+  isVirtualOff,
+  resolveScroller,
+  sizeOf,
+  syncSpacer,
+  zoomOf,
+} from "./dom.js"
 import { goesOn, scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
@@ -52,8 +60,13 @@ export function containerDriver(
   }
   const target = options.scroller ?? "parent"
   bind(resolveScroller(container, target))
-  const readTop = (): number => scroller.scrollTop || 0
-  const [getTop, scrolled, isRunning, ended] = scrollState(readTop)
+  // Everything here is in pixels of the list. With CSS `zoom`, client rects are
+  // in other ones, and so is the scroller if it's the page.
+  let zoom = 1
+  let rectZoom = 1
+  const unit = (): number => (isRoot ? zoom : 1)
+  const readTop = (): number => scroller.scrollTop / unit() || 0
+  const [getTop, scrolled, isRunning, ended] = scrollState(readTop, () => zoom)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll what's around it. */
   const isHidden = (): boolean => isHiddenList(container, box)
@@ -81,13 +94,14 @@ export function containerDriver(
   let destroyed = Boolean(signal?.aborted)
 
   function measureGeometry(sameViewport?: boolean): void {
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
       scroller === box &&
       globalThis.getComputedStyle &&
       /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
-        : scroller.clientHeight || 0
+        : scroller.clientHeight / unit() || 0
     if (!sameViewport)
       [padStart, padEnd] = scrollPadding(
         isRoot ? scroller.ownerDocument.documentElement : scroller,
@@ -153,7 +167,7 @@ export function containerDriver(
     if (!isEnd || !viewportSize || pendingScrollTop === Infinity || isHidden()) return
     // Rows smaller than their estimate end the DOM before the layout. Firefox
     // reports the scroll of a growing viewport before its new size.
-    const domEnd = scroller.scrollHeight - scroller.clientHeight
+    const domEnd = (scroller.scrollHeight - scroller.clientHeight) / unit()
     // A jump stops early when the end came closer on its way: the viewport grew,
     // or rows are smaller than their estimate.
     endJump = Math.min(endJump, domEnd)
@@ -184,7 +198,7 @@ export function containerDriver(
   /** Where the list ends, with the `scroll-padding` as far as there is content below the list. */
   function maxScroll(includeDom = false): number {
     const listMax = layout.total() + containerOffset - viewportSize
-    const domMax = ((includeDom || padEnd) && scroller.scrollHeight - viewportSize) || 0
+    const domMax = ((includeDom || padEnd) && scroller.scrollHeight / unit() - viewportSize) || 0
     return Math.max(0, listMax, includeDom ? domMax : Math.min(domMax, listMax + padEnd))
   }
 
@@ -200,8 +214,8 @@ export function containerDriver(
    */
   function scrollTo(top: number, behavior: ScrollBehavior = "instant"): boolean {
     // Without `Element.scrollTo` (jsdom), jump.
-    if (scroller.scrollTo) scroller.scrollTo({ top, behavior })
-    else scroller.scrollTop = top
+    if (scroller.scrollTo) scroller.scrollTo({ top: top * unit(), behavior })
+    else scroller.scrollTop = top * unit()
     return scrolled(top, behavior, scroller)
   }
 
@@ -258,10 +272,10 @@ export function containerDriver(
     const { top, height } = element.getBoundingClientRect()
     const viewportTop = isRoot
       ? 0
-      : scroller.getBoundingClientRect().top + (scroller.clientTop || 0)
+      : scroller.getBoundingClientRect().top / rectZoom + (scroller.clientTop || 0)
     return [
-      top - viewportTop + readTop(),
-      Math.abs(top) < EXACT_PX && height,
+      top / rectZoom - viewportTop + readTop(),
+      Math.abs(top) < EXACT_PX && height / rectZoom,
       (element as HTMLElement).offsetHeight,
     ] as const
   }
@@ -281,7 +295,7 @@ export function containerDriver(
         settleScroll(nextTop, true)
       }
     },
-    getMaxScrollOffset: () => scroller.scrollHeight - viewportSize - containerOffset,
+    getMaxScrollOffset: () => scroller.scrollHeight / unit() - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
     isPinnedToEnd: () => pinnedToEnd,
     isHidden,
@@ -322,6 +336,8 @@ export function containerDriver(
     updatePinEnd(getTop())
     measurer?.onScrollEnd()
     lastScrollTop = getTop()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     // What the ResizeObserver still has to report isn't painted either.
     syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     if (refreshOffset()) syncRange(true)
@@ -437,8 +453,8 @@ export function containerDriver(
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align = scrollOptions?.align ?? "nearest"
     // Content above the list can change without a scroll or resize event.
-    refreshOffset()
     measureGeometry()
+    refreshOffset()
     syncSpacing(start, true)
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {

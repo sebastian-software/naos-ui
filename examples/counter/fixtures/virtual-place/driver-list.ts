@@ -30,6 +30,8 @@ export function mountDriverList(
     css?: string
     /** The list scrolls with the page, as a window list always does. */
     onPage?: boolean
+    /** The list is its own scroll container. */
+    self?: boolean
     /** Height of the content below a list that scrolls with the page. */
     footer?: number
     /**
@@ -42,7 +44,7 @@ export function mountDriverList(
   } = {},
 ) {
   const { size = 40, anchor, maxScrollSize, cssSmooth, measured, css = "", footer = 900 } = options
-  const { rowsIn, columns } = options
+  const { rowsIn, columns, self } = options
   const onPage = kind === "window" || options.onPage
   const inTable = rowsIn === "table"
   const inner = inTable
@@ -50,11 +52,14 @@ export function mountDriverList(
     : rowsIn === "wrapper"
       ? `<div class="list"><div class="row" style="height:30px">Header</div><div data-list style="display:contents"></div></div>`
       : `<div class="list" data-list></div>`
+  const boxStyle = `${columns ? "width" : "height"}:400px;overflow:auto`
   document.body.innerHTML =
     `<style>${css}</style>` +
-    (onPage
-      ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
-      : `<div data-box${columns ? ` dir="${columns}"` : ""} style="${columns ? "width" : "height"}:400px;overflow:auto">${inner}</div>`)
+    (self
+      ? `<div class="list" data-list data-box style="${boxStyle}"></div>`
+      : onPage
+        ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
+        : `<div data-box${columns ? ` dir="${columns}"` : ""} style="${boxStyle}">${inner}</div>`)
   const list = document.querySelector<HTMLElement>("[data-list]")!
   const box = onPage ? document.documentElement : document.querySelector<HTMLElement>("[data-box]")!
   if (columns) list.style.cssText = "display:flex;width:max-content"
@@ -114,9 +119,20 @@ export function mountDriverList(
     list.replaceChildren(...nodes)
   }
 
+  // All distances are in pixels of the list, without CSS `zoom`.
+  /** How many pixels of client rects a pixel of the list is, in any browser. */
+  const zoomOf = (): number => {
+    const ruler = document.createElement("div")
+    ruler.style.cssText = "position:fixed;width:1000px"
+    list.append(ruler)
+    const { width } = ruler.getBoundingClientRect()
+    ruler.remove()
+    return width / 1000
+  }
   const viewTop = (): number => (onPage ? 0 : box.getBoundingClientRect().top)
+  const viewEnd = (): number => viewTop() + box.clientHeight * (onPage ? 1 : zoomOf())
   const rowTop = (id: number): number =>
-    (elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()
+    ((elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()) / zoomOf()
   return {
     driver,
     box,
@@ -133,11 +149,12 @@ export function mountDriverList(
     /** How far a row is from the start and the end of the viewport. Negative if it sticks out. */
     gaps(id: number): [start: number, end: number] {
       const row = elements.get(id)?.getBoundingClientRect()
-      const view = box.getBoundingClientRect()
       if (!row) return [Number.NaN, Number.NaN]
-      if (columns === "rtl") return [view.right - row.right, row.left - view.left]
-      if (columns) return [row.left - view.left, view.right - row.right]
-      return [row.top - viewTop(), viewTop() + box.clientHeight - row.bottom]
+      const view = box.getBoundingClientRect()
+      const zoom = zoomOf()
+      if (columns === "rtl") return [(view.right - row.right) / zoom, (row.left - view.left) / zoom]
+      if (columns) return [(row.left - view.left) / zoom, (view.right - row.right) / zoom]
+      return [(row.top - viewTop()) / zoom, (viewEnd() - row.bottom) / zoom]
     },
     /** Index of the first visible row. */
     firstIndex(): number {
@@ -156,14 +173,12 @@ export function mountDriverList(
     },
     /** How far the end of the last row is below the end of the viewport. */
     lastRowToEnd(): number {
-      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
       const row = elements.get(items.at(-1)!.id)
-      return (row?.getBoundingClientRect().bottom ?? Number.NaN) - viewTop() - height
+      return ((row?.getBoundingClientRect().bottom ?? Number.NaN) - viewEnd()) / zoomOf()
     },
     /** How far the end of the list is below the end of the viewport. */
     distanceToEnd(): number {
-      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
-      return list.getBoundingClientRect().bottom - viewTop() - height
+      return (list.getBoundingClientRect().bottom - viewEnd()) / zoomOf()
     },
   }
 }

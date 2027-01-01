@@ -7,8 +7,9 @@ import {
   sizeOf,
   syncHorizontalSpacer,
   syncSpacer,
+  zoomOf,
 } from "./dom.js"
-import { goesOn, isSmooth, scrollPadding, scrollState } from "./scroll-state.js"
+import { goesOn, isSmooth, roundingOf, scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -91,19 +92,26 @@ export function scaledContainerDriver(
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
   let rtl = false
+  // Everything here is in pixels of the list. With CSS `zoom`, client rects are
+  // in other ones, and so is the scroller if it's the page.
+  let zoom = 1
+  let rectZoom = 1
+  const unit = (): number => (isRoot ? zoom : 1)
   const readScroll = (): number =>
-    (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
-  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
+    (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) /
+      unit() || 0
+  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll, () => zoom)
   // Scaled, the logical position holds what the browser rounds off.
   const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
   // smooth`, a plain `scrollTop` write would animate, and the animation would
   // read as the user scrolling. `scrollToIndex` passes the caller's behavior.
   const setScroll = (px: number, behavior: ScrollBehavior = "instant"): void => {
+    const to = (rtl ? -px : px) * unit()
     if (typeof scroller.scrollTo === "function") {
-      scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
-    } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
-    else scroller.scrollTop = px
+      scroller.scrollTo(horizontal ? { left: to, behavior } : { top: to, behavior })
+    } else if (horizontal) scroller.scrollLeft = to
+    else scroller.scrollTop = to
     if (scrolled(px, behavior, scroller)) {
       jumpPx = jumpMin = jumpMax = px
       jumpEnd = renderedMaxScroll()
@@ -420,7 +428,7 @@ export function scaledContainerDriver(
   /** Re-reads the DOM position a programmatic scroll landed on, so browser rounding can't move the logical position. */
   function syncAnchorDom(): void {
     const dom = currentDomContentScroll()
-    if (Math.abs(dom - anchorDom) <= 1) anchorDom = dom
+    if (Math.abs(dom - anchorDom) <= roundingOf(zoom)) anchorDom = dom
   }
 
   function currentDomContentScroll(): number {
@@ -428,7 +436,8 @@ export function scaledContainerDriver(
   }
 
   function measureGeometry(sameViewport = false): void {
-    const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) || 0
+    if (!sameViewport) [zoom, rectZoom] = zoomOf(box)
+    const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) / unit() || 0
     if (sameViewport) {
       viewportSize = rawSize
       return
@@ -587,7 +596,8 @@ export function scaledContainerDriver(
   /** Where the list ends, with the `scroll-padding` as far as there is content after the list. */
   function maxScroll(includeDom = false): number {
     const layoutMax = domTotal() + containerOffset - viewportSize
-    const domMax = ((horizontal ? scroller.scrollWidth : scroller.scrollHeight) || 0) - viewportSize
+    const domMax =
+      ((horizontal ? scroller.scrollWidth : scroller.scrollHeight) / unit() || 0) - viewportSize
     return Math.max(0, layoutMax, includeDom ? domMax : Math.min(domMax, layoutMax + padEnd))
   }
 
@@ -618,7 +628,7 @@ export function scaledContainerDriver(
     const [size, viewport] = horizontal
       ? [scroller.scrollWidth, scroller.clientWidth]
       : [scroller.scrollHeight, scroller.clientHeight]
-    return Math.max(0, (size ?? Infinity) - viewport)
+    return Math.max(0, (size ?? Infinity) - viewport) / unit()
   }
 
   function applyPendingScroll(): void {
@@ -721,23 +731,27 @@ export function scaledContainerDriver(
   /** Where an element is in the scrolled content; see `trackSpacing()`. */
   function measure(element: Element) {
     const rect = element.getBoundingClientRect()
-    const box = isRoot ? undefined : scroller.getBoundingClientRect()
+    const view = isRoot ? undefined : scroller.getBoundingClientRect()
     // From the scroller's padding edge (borders and a leading scrollbar aren't
     // scrolled content), on the inline-start side, which is the right in RTL.
-    const left = box ? box.left + (scroller.clientLeft || 0) : 0
-    const right = box
-      ? box.right -
+    const left = view ? view.left / rectZoom + (scroller.clientLeft || 0) : 0
+    const right = view
+      ? view.right / rectZoom -
         Math.max(
           0,
           (scroller.offsetWidth || 0) - (scroller.clientWidth || 0) - (scroller.clientLeft || 0),
         )
-      : scroller.clientWidth
-    const top = box ? box.top + (scroller.clientTop || 0) : 0
-    const start = !horizontal ? rect.top - top : rtl ? right - rect.right : rect.left - left
+      : scroller.clientWidth / unit()
+    const top = view ? view.top / rectZoom + (scroller.clientTop || 0) : 0
+    const start = !horizontal
+      ? rect.top / rectZoom - top
+      : rtl
+        ? right - rect.right / rectZoom
+        : rect.left / rectZoom - left
     const { offsetWidth, offsetHeight } = element as HTMLElement
     return [
       start + readScroll(),
-      Math.abs(start) < EXACT_PX && (horizontal ? rect.width : rect.height),
+      Math.abs(start) < EXACT_PX && (horizontal ? rect.width : rect.height) / rectZoom,
       horizontal ? offsetWidth : offsetHeight,
     ] as const
   }
@@ -843,6 +857,8 @@ export function scaledContainerDriver(
       scrollToIndex(jump.row, { align: jump.align, behavior: "instant" }, true)
     }
     lastScroll = getScroll()
+    // Nothing reports a new `zoom`. A transform can have hidden it, too.
+    if (rectZoom !== zoomOf(box)[1]) handleResize()
     // What the ResizeObserver still has to report isn't painted either.
     syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     const offsetChanged = refreshOffset()
@@ -1051,14 +1067,12 @@ export function scaledContainerDriver(
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align = scrollOptions?.align ?? "nearest"
     // Content before the list can change without a scroll or resize event.
-    const offsetChanged = refreshOffset()
     measureGeometry()
+    const offsetChanged = refreshOffset()
     syncSpacing(start, true)
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
-    if (targetLogical === null) {
-      if (offsetChanged) syncRange(true, true)
-      return
-    }
+    // The row shows already, but the viewport can have changed.
+    if (targetLogical === null) return syncRange(true, true)
     if (pendingScroll !== null) {
       // This request wins over a correction still waiting for the render. The
       // DOM never got there, so the logical position stays where it was.

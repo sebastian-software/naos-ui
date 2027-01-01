@@ -37,7 +37,14 @@ type ScrollState = [
   ended: () => boolean,
 ]
 
-export function scrollState(read: () => number): ScrollState {
+/**
+ * How far browsers round scroll positions, in pixels of the list. With CSS `zoom`,
+ * WebKit does it twice: to pixels of the page, and when it reports the position to
+ * those of the scroller.
+ */
+export const roundingOf = (zoom: number): number => (zoom === 1 ? 1 : 1 + 1 / zoom)
+
+export function scrollState(read: () => number, zoom: () => number): ScrollState {
   let exact = 0
   let landed = 0
   let from = 0
@@ -50,15 +57,21 @@ export function scrollState(read: () => number): ScrollState {
   let momentum = 0
 
   const isRunning = (untilEnd?: boolean): boolean => {
-    const left = target - read()
+    const px = read()
+    const left = target - px
     const further = Math.abs(left) - Math.abs(rest)
     const onward = (rest - left) * momentum
     if (onward < 0) momentum = 0
     if (further < 0 || onward > 0) {
       rest = left
       movedAt = Date.now()
-    } else if (further > 1 || Date.now() > movedAt + STANDSTILL_MS) target = NaN
-    return target === target && (untilEnd || Math.abs(left) >= 1)
+    } else if (further > roundingOf(zoom()) || Date.now() > movedAt + STANDSTILL_MS) target = NaN
+    const arrived = Math.abs(target - px) < roundingOf(zoom())
+    if (arrived) {
+      exact = target
+      landed = px
+    }
+    return target === target && (untilEnd || !arrived)
   }
 
   return [
@@ -73,7 +86,7 @@ export function scrollState(read: () => number): ScrollState {
       rest = px - from
       movedAt = Date.now()
       target = NaN
-      if (Math.abs(rest) < 1) exact = px
+      if (Math.abs(rest) < roundingOf(zoom())) exact = px
       else if (smooth) target = px
       return smooth
     },
