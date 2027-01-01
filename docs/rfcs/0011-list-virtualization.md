@@ -26,8 +26,8 @@ Date: 2026-12-04
 Since then, compiled lists keep the reader's place on their own when rows are
 added or removed above it. The author calls nothing, and `setLength(n, shift)`
 takes the number of rows instead of a boolean. Jumps keep the CSS
-`scroll-padding` of the scroll container free. The size limits rose to 4.5 kB and
-6 kB for this and for the measured spacing
+`scroll-padding` of the scroll container free. The size limits rose to 4.6 kB and
+6.1 kB for this, for the measured spacing and for smooth jumps
 ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
 
 ## Summary

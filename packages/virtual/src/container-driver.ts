@@ -84,7 +84,8 @@ export function containerDriver(
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
       scroller === box &&
-      /visible|clip/.test(globalThis.getComputedStyle?.(scroller).overflowY as string)
+      globalThis.getComputedStyle &&
+      /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
         : scroller.clientHeight || 0
     if (!sameViewport)
@@ -118,10 +119,10 @@ export function containerDriver(
 
     const sampleSize = layout.size(Math.min(visStart, count - 1)) || 1
     const aheadCount = Math.max(baseOverscan, Math.ceil(viewportSize / 3 / sampleSize))
-    return [
-      Math.max(0, visStart - (direction < 0 ? aheadCount : baseOverscan)),
-      Math.min(count, visEnd + (direction < 0 ? baseOverscan : aheadCount)),
-    ]
+    const before = direction < 0 ? aheadCount : baseOverscan
+    const after = direction < 0 ? baseOverscan : aheadCount
+
+    return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
   }
 
   function syncRange(notify: boolean, checkMetrics = false, fromScroll = false): void {
@@ -270,13 +271,15 @@ export function containerDriver(
     // tell scrolls there apart.
     getScrollOffset: () => (scrollOverride ?? getTop()) - containerOffset,
     setScrollOffset(px: number) {
-      if (pinnedToEnd) return schedulePostRenderScroll(Infinity, true)
-      // The DOM's end, not the list's: the reader can be in content after it.
-      const nextTop = Math.max(0, Math.min(maxScroll(true), px + containerOffset))
-      // It counts from a scroll that still waits, and replaces that.
-      pendingScrollTop = scrollOverride = null
-      scrollTo(nextTop)
-      settleScroll(nextTop, true)
+      if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
+      else {
+        // The DOM's end, not the list's: the reader can be in content after it.
+        const nextTop = Math.max(0, Math.min(maxScroll(true), px + containerOffset))
+        // It counts from a scroll that still waits, and replaces that.
+        pendingScrollTop = scrollOverride = null
+        scrollTo(nextTop)
+        settleScroll(nextTop, true)
+      }
     },
     getMaxScrollOffset: () => scroller.scrollHeight - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
@@ -411,7 +414,8 @@ export function containerDriver(
   function setLength(count: number, shift = 0, at?: number): void {
     const held = shift && anchorRange()
     const delta = layout.setLength(count, shift, at)
-    if (checkedTotal !== (checkedTotal = layout.total())) {
+    if (layout.total() !== checkedTotal) {
+      checkedTotal = layout.total()
       // Rows can spill out of a list with its own height and make an ancestor
       // scroll without resizing any element, so no ResizeObserver fires (#521).
       // Runs once they rendered, before a scroll scheduled below.
@@ -438,10 +442,10 @@ export function containerDriver(
     syncSpacing(start, true)
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {
-      let behavior = scrollOptions?.behavior ?? "auto"
       // The jump replaces a scroll still waiting for the render, such as the
       // one that keeps a chat at its end.
       pendingScrollTop = scrollOverride = null
+      let behavior = scrollOptions?.behavior ?? "auto"
       // "auto" would still animate under CSS `scroll-behavior: smooth`.
       if (behavior === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches) {
         behavior = "instant"

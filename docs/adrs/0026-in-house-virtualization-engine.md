@@ -39,8 +39,9 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 4.5 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 6 kB min+gzip**, enforced by the same check.
+     **≤ 4.6 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 6.1 kB min+gzip**, enforced by the same
+     check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
      measure spacing (see the second addendum).
@@ -137,7 +138,14 @@ reads the padding when a jump runs and when the viewport changes size, but not
 when measured rows resize the list, because that happens while the reader
 scrolls. Padding that leaves no room for rows doesn't count: browsers disagree on
 it, and the row has to be in the DOM after the jump. This adds about 0.2 kB, and
-the budgets are now 4.5 kB and 6 kB.
+the budgets went to 4.5 kB and 6 kB.
+
+A smooth jump ends early when the reader scrolls away from its target. One that
+replaces another jump can also move away at first, because browsers keep the old
+direction for a while. All drivers now tell the two apart by the same rule. It
+only adds about 30 B, but the budgets had no room left, so they are now 4.6 kB
+and 6.1 kB. Leave at least 20 B of them free: CI measures up to that much more
+than some local Node.js builds, which bring another version of zlib.
 
 ## Related Milestones
 

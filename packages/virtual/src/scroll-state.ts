@@ -53,7 +53,7 @@ export function scrollState(read: () => number): ScrollState {
     const left = target - read()
     const further = Math.abs(left) - Math.abs(rest)
     const onward = (rest - left) * momentum
-    momentum = onward < 0 ? 0 : momentum
+    if (onward < 0) momentum = 0
     if (further < 0 || onward > 0) {
       rest = left
       movedAt = Date.now()
