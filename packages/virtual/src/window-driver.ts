@@ -322,6 +322,8 @@ export function windowDriver(
     // A reader in content below the list stays there.
     const isPast = top > Math.max(0, listEnd()) + below + PIN_END_THRESHOLD_PX
     measureGeometry()
+    // A taller window moves the end up. WebKit on Linux ends a jump there, too.
+    endJump -= Math.max(0, viewportSize - wasVisible)
     syncSpacing()
     measureOffset()
     if (pinnedToEnd && viewportSize > 0 && !isPast && !isHidden()) {

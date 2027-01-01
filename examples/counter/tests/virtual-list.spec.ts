@@ -509,7 +509,8 @@ for (const kind of ["container", "window", "scaled"] as const) {
       list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
       await wait(50)
       list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
-      await wait(50)
+      // Until its `scrollend`, too, which can come late.
+      await list.settle()
       const arrived = new Promise((resolve) =>
         list.events.addEventListener("scrollend", resolve, { once: true }),
       )

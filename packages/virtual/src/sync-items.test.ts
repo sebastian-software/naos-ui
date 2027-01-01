@@ -736,6 +736,7 @@ describe("keeping the reader's place", () => {
         await prepend()
         expect(view.scrolls).toHaveLength(1)
         view.scrollTo(410)
+        view.dispatch("scrollend")
         await jump()
         view.scrollTo(500)
         view.dispatch("scrollend")
@@ -858,6 +859,7 @@ describe("keeping the reader's place", () => {
       view.set(range(0, 100))
       await settle()
       view.scrollTo(1000)
+      view.dispatch("scrollend")
       view.driver.scrollToIndex(99, { align: "end", behavior: "smooth" })
       const target = view.scrolls.at(-1)!.top!
       view.set(range(0, 120))

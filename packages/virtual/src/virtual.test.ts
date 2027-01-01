@@ -5316,6 +5316,40 @@ describe("spacing between rows and the pinned end", () => {
     }
   })
 
+  it("goes on to the end of the page when a taller window cuts a smooth jump short", async () => {
+    let size = 40
+    const list = createRenderedList({
+      kind: "window",
+      measured: true,
+      rowSize: () => size,
+      anchor: "end",
+    })
+    try {
+      await list.settle()
+      const end = list.position()
+      list.driver.scrollToIndex(500, { align: "start" })
+      await list.settle(true)
+      list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      list.scrollBy(100)
+      await list.settle()
+      // WebKit on Linux moves the jump's target up with the taller window, before
+      // a media query makes the rows taller.
+      size = 44
+      list.resize(600)
+      await list.settle()
+      list.scrollBy(end - 200 - list.position())
+      await list.settle()
+      list.scrollEnd()
+      await list.settle()
+      expect(list.belowEnd()).toBeCloseTo(0)
+      list.append()
+      await list.settle()
+      expect(list.belowEnd()).toBeCloseTo(0)
+    } finally {
+      list.destroy()
+    }
+  })
+
   it("stays at its end when a smooth jump ends there before the list noticed", async () => {
     for (const kind of KINDS) {
       let changing = 40
@@ -5354,42 +5388,46 @@ describe("spacing between rows and the pinned end", () => {
   it("ignores the end of an earlier scroll when a smooth jump starts", async () => {
     for (const kind of KINDS) {
       for (const measured of [false, true]) {
-        let above = 40
-        const list = createRenderedList({
-          kind,
-          measured,
-          rowSize: (i) => (i === 97 ? above : 40),
-          // The scaled list has more rows than its scroller can hold.
-          maxScrollSize: 20_000,
-        })
-        const name = `${kind} ${measured}`
-        try {
-          await list.settle()
-          list.driver.scrollToIndex(100, { align: "start" })
-          await list.settle()
-          const from = list.position()
-          list.driver.scrollToIndex(700, { align: "start", behavior: "smooth" })
-          // Browsers report it in the next frame.
-          list.scrollEnd()
-          expect(list.driver.anchorRange(), name).toBeUndefined()
-          // Correcting the position now would stop the jump.
-          if (measured) {
-            above = 52
-            list.measureRow(97)
+        // WebKit on Linux reports it after the jump's first step.
+        for (const firstStep of [0, 0.001]) {
+          let above = 40
+          const list = createRenderedList({
+            kind,
+            measured,
+            rowSize: (i) => (i === 97 ? above : 40),
+            // The scaled list has more rows than its scroller can hold.
+            maxScrollSize: 20_000,
+          })
+          const name = `${kind} ${measured} ${firstStep}`
+          try {
             await list.settle()
-          }
-          expect(list.position(), name).toBe(from)
+            list.driver.scrollToIndex(100, { align: "start" })
+            await list.settle()
+            list.driver.scrollToIndex(700, { align: "start", behavior: "smooth" })
+            list.glideTo(firstStep)
+            await list.settle()
+            const from = list.position()
+            list.scrollEnd()
+            expect(list.driver.anchorRange(), name).toBeUndefined()
+            // Correcting the position now would stop the jump.
+            if (measured) {
+              above = 52
+              list.measureRow(97)
+              await list.settle()
+            }
+            expect(list.position(), name).toBe(from)
 
-          for (const part of [0.3, 0.8, 1]) {
-            list.glideTo(part)
+            for (const part of [0.3, 0.8, 1]) {
+              list.glideTo(part)
+              await list.settle()
+            }
+            list.scrollEnd()
             await list.settle()
+            expect(Math.abs(list.top(700)), name).toBeLessThan(1)
+            expect(list.driver.anchorRange(), name).toBeDefined()
+          } finally {
+            list.destroy()
           }
-          list.scrollEnd()
-          await list.settle()
-          expect(Math.abs(list.top(700)), name).toBeLessThan(1)
-          expect(list.driver.anchorRange(), name).toBeDefined()
-        } finally {
-          list.destroy()
         }
       }
     }

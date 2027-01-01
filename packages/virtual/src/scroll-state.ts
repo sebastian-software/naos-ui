@@ -29,8 +29,8 @@ type ScrollState = [
   isRunning: (untilEnd?: boolean) => boolean,
   /**
    * Call on `scrollend`: the user may have stopped a smooth scroll. Returns
-   * whether none is running now. Before it moved, the event belongs to the scroll
-   * before it.
+   * whether none is running now. The event of the scroll before it can arrive
+   * late, even after the smooth scroll started to move (WebKit on Linux).
    */
   ended: () => boolean,
 ]
@@ -39,6 +39,7 @@ export function scrollState(read: () => number): ScrollState {
   let exact = 0
   let landed = 0
   let from = 0
+  let endedAt = 0
   let target = NaN
   let distance = 0
   let movedAt = 0
@@ -66,7 +67,10 @@ export function scrollState(read: () => number): ScrollState {
       return target === target && (untilEnd || left >= 1)
     },
     () => {
-      if (read() !== from) target = NaN
+      const px = read()
+      // When it didn't start where the last scroll ended, that one still has to end.
+      if (Math.abs(target - px) < 1 || (px !== from && from === endedAt)) target = NaN
+      endedAt = target === target ? from : px
       return target !== target
     },
   ]
