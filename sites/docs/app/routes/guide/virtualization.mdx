@@ -482,6 +482,12 @@ unvirtualized.
 The list re-reads where it starts inside its scroller on every scroll, so
 content above it that grows or shrinks is picked up with the next scroll.
 
+Lists with an `estimate`, and chats that scroll with the page, can send
+`ResizeObserver loop completed with undelivered notifications.` to
+`window.onerror`. With it, the browser says that it reports the size of some
+rows or of the list one frame later. No size gets lost, so you can safely ignore
+this message in your error tracking.
+
 ## Async Cursor Paging With `@naos-ui/data`
 
 `@naos-ui/virtual` never fetches data itself. Instead, `<For virtual>` reports

@@ -140,7 +140,14 @@ test.describe("Naos UI Showcase Hub", () => {
     page,
   }) => {
     const pageErrors: string[] = []
-    page.on("pageerror", (error) => pageErrors.push(error.message))
+    page.on("pageerror", (error) => {
+      // The chat renders more rows when it has measured some that are smaller than
+      // its estimate. A browser reports the new ones a frame later, with this
+      // message. Whether that happens here depends on the font.
+      if (error.message !== "ResizeObserver loop completed with undelivered notifications.") {
+        pageErrors.push(error.message)
+      }
+    })
 
     await page.goto("/pulse")
 
