@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import { expectBaselineParts } from "./baseline-parts.js"
 
 test("toast creation, status, close, timeout, pause and reconnect", async ({ page }) => {
@@ -103,4 +103,82 @@ test("displacing a focused toast back to the queue releases focus pause", async 
   await expect(region).toHaveAttribute("data-count", "1", { timeout: 3000 })
   await expect(toasts).toHaveCount(1, { timeout: 3000 })
   await expect(toasts.first().locator('[part~="title"]')).toHaveText("Pinned")
+})
+
+test.describe("several toasts leaving at once (#663)", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/")
+    await page.evaluate(() => {
+      document.querySelectorAll("naos-toast-root").forEach((root) => root.remove())
+      const area = document.createElement("div")
+      area.id = "toast-burst"
+      area.innerHTML = `<button>Before</button><naos-toast-root></naos-toast-root>
+        <naos-toast title="Saved" duration="60000"></naos-toast>`
+      document.body.append(area)
+    })
+    // A region that moved once updates its parts in another order.
+    const root = page.locator("#toast-burst naos-toast-root")
+    await expect(root.locator("[part~='root']")).toHaveAttribute("data-side", "bottom")
+    await root.evaluate((element) => {
+      const area = element.parentElement!
+      element.remove()
+      area.append(element)
+    })
+  })
+
+  const setup = (page: Page) => {
+    const area = page.locator("#toast-burst")
+    return {
+      before: area.getByRole("button", { name: "Before" }),
+      // Hidden leftovers count too.
+      elements: area.locator("naos-toast-root ui-toast"),
+      region: area.locator("naos-toast-root [part~='root']"),
+      add: (count: number) =>
+        area.locator("naos-toast button").evaluate((trigger: HTMLButtonElement, count) => {
+          for (let index = 0; index < count; index += 1) trigger.click()
+        }, count),
+    }
+  }
+
+  for (const index of [0, 1, 2, 3]) {
+    test(`newer toasts replace all four with focus in toast ${index + 1}`, async ({ page }) => {
+      const { add, before, elements, region } = setup(page)
+      await add(4)
+      await expect(region).toHaveAttribute("data-count", "4")
+      await before.focus()
+      await elements.nth(index).locator("[part~='close']").focus()
+      await add(5)
+      await expect(elements).toHaveCount(4)
+      await expect(before).toBeFocused()
+    })
+
+    test(`closing all four with focus in toast ${index + 1}`, async ({ page }) => {
+      const { add, before, elements, region } = setup(page)
+      await add(5)
+      await expect(region).toHaveAttribute("data-count", "4")
+      await before.focus()
+      await elements.nth(index).locator("[part~='close']").focus()
+      await elements
+        .locator("[part~='close']")
+        .evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).click()))
+      await expect(region).toHaveAttribute("data-count", "1")
+      await expect(elements).toHaveCount(1)
+      await expect(before).toBeFocused()
+    })
+  }
+
+  test("focusing a toast in the task that replaces it", async ({ page }) => {
+    const { add, elements, region } = setup(page)
+    await add(4)
+    await expect(region).toHaveAttribute("data-count", "4")
+    await page.evaluate(() => {
+      const area = document.querySelector("#toast-burst")!
+      const trigger = area.querySelector("naos-toast")!.shadowRoot!.querySelector("button")!
+      for (let index = 0; index < 5; index += 1) trigger.click()
+      const root = area.querySelector("naos-toast-root")!.shadowRoot!
+      root.querySelector<HTMLElement>("[part~='close']")!.focus()
+    })
+    await expect(region).toHaveAttribute("data-count", "4")
+    await expect(elements).toHaveCount(4)
+  })
 })

@@ -92,6 +92,21 @@ describe("naos-toast and naos-toast-root", () => {
       ])
   })
 
+  it("reports a toast closed right before the region moves", async () => {
+    const region = await mount("naos-toast-root")
+    const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
+    await show({})
+    region.queryPart<HTMLButtonElement>("close")!.click()
+    region.element.remove()
+    document.body.append(region.element)
+    await flush()
+    expect(statuses.details.map((detail) => detail.status)).toEqual([
+      "visible",
+      "dismissing",
+      "unmounted",
+    ])
+  })
+
   it("shows a toast added right before the region moves", async () => {
     const region = await mount("naos-toast-root")
     const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
