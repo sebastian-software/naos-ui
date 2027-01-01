@@ -730,6 +730,7 @@ describe("keeping the reader's place", () => {
         expect(view.scrolls).toHaveLength(1)
 
         // The user scrolls the other way halfway through, with and without `scrollend`.
+        view.scrollTo(2000)
         await jump()
         view.scrollTo(3000)
         view.scrollTo(2990)
@@ -745,6 +746,36 @@ describe("keeping the reader's place", () => {
       }
     })
   }
+
+  it("doesn't stop a smooth jump while the one before it still moves the list", async () => {
+    for (const kind of ["self", "window", "scaled"] as const) {
+      const view = setup(kind)
+      let rows = range(0, 1000)
+      view.set(rows)
+      await settle()
+      const jump = (index: number) =>
+        view.driver.scrollToIndex(index, { align: "start", behavior: "smooth" })
+      const moveTo = async (top: number) => {
+        view.scrollTo(top)
+        rows = [{ id: -rows.length }, ...rows]
+        view.set(rows)
+        await settle()
+      }
+      jump(900)
+      view.scrollTo(8000)
+      jump(100)
+      view.scrolls.length = 0
+      // Firefox slows down first, and WebKit reports the end of the first jump late.
+      await moveTo(9500)
+      view.dispatch("scrollend")
+      await moveTo(10_000)
+      await moveTo(7000)
+      expect(view.scrolls, kind).toEqual([])
+      // From here on, going back is the user again.
+      await moveTo(7100)
+      expect(view.scrolls, kind).toHaveLength(1)
+    }
+  })
 
   it("lets a smooth jump in a scaled list reach its row while the list grows", async () => {
     const view = setup("scaled", { maxScrollSize: 20_000 })

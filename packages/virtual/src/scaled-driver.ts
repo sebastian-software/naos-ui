@@ -8,7 +8,7 @@ import {
   syncHorizontalSpacer,
   syncSpacer,
 } from "./dom.js"
-import { goesOn, isSmooth, scrollPadding, scrollState } from "./scroll-state.js"
+import { goesOn, isSmooth, scrollPadding, scrollState, STANDSTILL_MS } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -88,12 +88,10 @@ export function scaledContainerDriver(
     horizontal ? resolveHorizontalScroller(container, target) : resolveScroller(container, target)
   bind(resolve())
 
+  const hasScrollEnd = "onscrollend" in scroller
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
   let rtl = false
-  // The target of a smooth scroll in RTL, how long the content was when it
-  // started, and by how much that changed at most; see `reachRtlTarget()`.
-  let rtlJump: [target: number, size: number, changed: number] | undefined
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
   const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
@@ -107,24 +105,28 @@ export function scaledContainerDriver(
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
-    rtlJump = scrolled(px, behavior, scroller) && rtl ? [px, scroller.scrollWidth, 0] : undefined
-  }
-
-  function followRtlJump(): void {
-    if (rtlJump) {
-      rtlJump[2] = Math.max(rtlJump[2], Math.abs(scroller.scrollWidth - rtlJump[1]))
-    }
+    if (scrolled(px, behavior, scroller)) {
+      jumpPx = jumpMin = jumpMax = px
+      movedAt = Date.now()
+      jumpEnd = renderedMaxScroll()
+    } else smoothTarget = null
   }
 
   /**
-   * In RTL, Chromium and WebKit count from the other end of the content, so a
-   * smooth scroll misses its target by what the content grew on the way, or had
-   * grown a few frames before the end. Goes to the target from there. Anywhere
-   * else, the reader stopped it.
+   * Whether a smooth jump is where it was sent, or where the browser ends it: it
+   * stops early when the end of the scroller came closer on the way. In RTL,
+   * Chromium and WebKit count from the other end of the content, and miss by what
+   * that grew, or had grown a few frames before. Anywhere else, the reader
+   * stopped it. Call whenever the content or the position can have changed.
    */
-  function reachRtlTarget(): void {
-    followRtlJump()
-    if (rtlJump && Math.abs(getScroll() - rtlJump[0]) < rtlJump[2] + 1) setScroll(rtlJump[0])
+  function followJump(): boolean {
+    if (!smoothTarget) return false
+    const max = renderedMaxScroll()
+    const grown = rtl ? Math.abs(max - jumpEnd) : 0
+    jumpMin = Math.min(jumpMin, max, jumpPx - grown)
+    jumpMax = Math.max(jumpMax, jumpPx + grown)
+    // Firefox can end 2px before the end of a scroller with 10 million pixels.
+    return readScroll() > jumpMin - 3 && readScroll() < jumpMax + 3
   }
 
   let start = 0
@@ -156,10 +158,16 @@ export function scaledContainerDriver(
   // it was last synced at.
   let logicalPos = 0
   let anchorDom = Number.NaN
-  // A smooth `scrollToIndex` in flight: frames between `fromDom` and `dom`
-  // interpolate between the logical start and the exact target.
-  let smoothTarget: { fromDom: number; fromLogical: number; dom: number; logical: number } | null =
-    null
+  // A smooth `scrollToIndex` in flight, until its `scrollend`: its row, and how
+  // far from the start of that the viewport starts at the end.
+  let smoothTarget: { row: number; align: NaosVirtualScrollAlign; rest: number } | null = null
+  // Where the browser goes, how far it could scroll when it started, and between
+  // which positions it can end; see `followJump()`.
+  let jumpPx = 0
+  let jumpEnd = 0
+  let jumpMin = 0
+  let jumpMax = 0
+  let movedAt = 0
   // Whether the last sync was scaled: when scaling ends without a length change
   // (a measured batch shrank the list), the DOM still sits at the scaled spot.
   let syncedScaled = false
@@ -223,6 +231,11 @@ export function scaledContainerDriver(
     return Math.max(0, Math.min(maxLogicalScroll(), logical))
   }
 
+  /** Where a smooth jump goes, with the sizes that are known by now. */
+  function jumpLogical({ row, rest }: NonNullable<typeof smoothTarget>): number {
+    return clampLogical(layout.offset(row) + rest)
+  }
+
   /**
    * Brings the logical position up to date with the DOM and returns it
    * unclamped: a layout change can lower the maximum, and the measurer
@@ -265,27 +278,20 @@ export function scaledContainerDriver(
     const dom = currentDomContentScroll()
     if (dom !== anchorDom) {
       const delta = dom - anchorDom
-      const target = smoothTarget
-      const heading = target ? target.dom - target.fromDom : 0
-      if (target && Math.abs(dom - target.dom) < 1) {
-        // Smooth scrollToIndex frames land on the exact target (#377), also
-        // when rounding puts the last frames on either side of it.
-        logicalPos = target.logical
-      } else if (
-        target &&
-        delta * heading > 0 &&
-        dom >= Math.min(target.fromDom, target.dom) &&
-        // The end is closer when the viewport grew on the way there. A jump from
-        // the end can start below it, next to a footer.
-        dom < (heading > 0 ? Math.min(target.dom, maxDomScroll() - 1) : target.fromDom)
-      ) {
-        // Frames on the way interpolate toward it.
-        logicalPos =
-          target.fromLogical +
-          (Math.abs(dom - target.fromDom) / Math.abs(heading)) *
-            (target.logical - target.fromLogical)
+      const lastMove = movedAt
+      movedAt = Date.now()
+      if (!hasScrollEnd && movedAt > lastMove + STANDSTILL_MS) smoothTarget = null
+      // Where a smooth jump ends. The end is closer when the viewport grew.
+      const goal = Math.max(0, Math.min(maxDomScroll(), jumpPx - containerOffset))
+      // Frames on the way there move by the same share of the rows that are left
+      // as of the pixels, and land on the exact target (#377), also when rounding
+      // puts the last frames on either side of it. Other steps don't lose it: when
+      // a jump replaces another, browsers go on with the first one for a while.
+      const share = Math.abs(dom - goal) < 1 ? 1 : delta / (goal - anchorDom)
+      if (smoothTarget && share > 0 && share <= 1) {
+        logicalPos += share * (jumpLogical(smoothTarget) - logicalPos)
+        includedJump = deferredJump
       } else {
-        smoothTarget = null
         const end = maxDomScroll() - 1
         if (dom <= 0) {
           logicalPos = 0
@@ -294,7 +300,7 @@ export function scaledContainerDriver(
           // A reader who was at the end already moves with it, by whatever the
           // new layout moved it. A smooth jump has only just got there.
           includedJump =
-            deferredJump !== 0 && anchorDom >= end && !target
+            deferredJump !== 0 && anchorDom >= end && !smoothTarget
               ? includedJump + maxLogicalScroll() - logicalPos
               : deferredJump
           logicalPos = maxLogicalScroll()
@@ -546,7 +552,6 @@ export function scaledContainerDriver(
     const prevAnchorDom = anchorDom
     const prevSyncedScaled = syncedScaled
     const prevIncludedJump = includedJump
-    const prevSmoothTarget = smoothTarget
     let [nextStart, nextEnd] = computeRange()
     const nextDomTotal = domTotal()
     let nextLeading = computeWindowLeading(nextStart, nextEnd)
@@ -564,7 +569,6 @@ export function scaledContainerDriver(
       anchorDom = prevAnchorDom
       syncedScaled = prevSyncedScaled
       includedJump = prevIncludedJump
-      smoothTarget = prevSmoothTarget
       ;[nextStart, nextEnd] = computeRange()
       nextLeading = computeWindowLeading(nextStart, nextEnd)
       if (
@@ -744,11 +748,7 @@ export function scaledContainerDriver(
   const hooks = {
     horizontal,
     isHidden,
-    isRunning() {
-      // Without a `scrollend`, this call is what notices the end of a scroll.
-      reachRtlTarget()
-      return isRunning()
-    },
+    isRunning,
     getScrollOffset: readerPosition,
     getMaxScrollOffset: () => (isScaled() ? Infinity : renderedMaxScroll() - containerOffset),
     setScrollOffset(px: number, correction?: number) {
@@ -785,6 +785,8 @@ export function scaledContainerDriver(
     },
     // Moves outside the window can change spacers without moving the window.
     onLayoutChanged(jump = 0) {
+      // Rows that just rendered can have moved the end until now.
+      followJump()
       deferredJump = jump
       if (jump === 0) {
         keepRowsAtListEnd()
@@ -803,13 +805,20 @@ export function scaledContainerDriver(
     measureOffset,
     horizontal ? syncHorizontalSpacer : syncSpacer,
   )
-  const measurer = layout.bindMeasurer?.(events, hooks)
+  const measurer = layout.bindMeasurer?.(events, {
+    ...hooks,
+    isRunning() {
+      // Without a `scrollend`, this call is what notices the end of a scroll.
+      if (followJump()) handleScrollEnd()
+      return isRunning()
+    },
+  })
 
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
     const current = getScroll()
-    followRtlJump()
+    followJump()
     if (current !== lastScroll) direction = current > lastScroll ? 1 : -1
     updatePinEnd(current)
     lastScroll = current
@@ -821,16 +830,21 @@ export function scaledContainerDriver(
    * Once a scroll settles, refreshes the cached container offset and moves the
    * scaled DOM position back onto the ratio for the logical position, so the
    * scrollbar thumb matches and 1:1 steps have room in both directions. Rows
-   * follow, so nothing moves on screen.
+   * follow, so nothing moves on screen. A smooth jump goes on to its row from
+   * where the browser ended it: that can have moved on the way.
    */
   function handleScrollEnd(): void {
     if (destroyed) return
-    reachRtlTarget()
+    const jump = followJump() && smoothTarget
+    if (jump && Math.abs(getScroll() - jumpPx) >= 1) setScroll(jumpPx)
     if (!ended()) return
-    rtlJump = undefined
     smoothTarget = null
     updatePinEnd(getScroll())
     measurer?.onScrollEnd()
+    // A jump to the end of a chat ends at its newest row.
+    if (jump && !pinnedToEnd) {
+      scrollToIndex(jump.row, { align: jump.align, behavior: "instant" }, true)
+    }
     lastScroll = getScroll()
     // What the ResizeObserver still has to report isn't painted either.
     syncSpacing(sizeOf(box) === boxSize ? start : undefined)
@@ -981,6 +995,7 @@ export function scaledContainerDriver(
     const wasScaled = isScaled()
     const logical = syncLogical()
     const jump = isRunning() ? smoothTarget : null
+    const jumpTo = jump && jumpLogical(jump)
     // How far a footer reader is past the list's DOM end.
     const past = overhang(rawScroll(), maxDomScroll())
     const prevCount = layout.length()
@@ -1017,7 +1032,7 @@ export function scaledContainerDriver(
       // the target it already has. When scaling starts or ends, that target is
       // somewhere else, so the jump finishes at once.
       if (layout.length() > 0 && !(jump && wasScaled && isScaled())) {
-        deferScroll(anchorLogical(clampLogical(jump ? jump.logical : logical)))
+        deferScroll(anchorLogical(clampLogical(jumpTo ?? logical)))
       }
     } else if (!inList) {
       // A reader in a header or footer stays put; re-read the position at the
@@ -1029,7 +1044,11 @@ export function scaledContainerDriver(
     syncRange(false, Boolean(measurer))
   }
 
-  function scrollToIndex(index: number, scrollOptions?: NaosVirtualScrollToOptions): void {
+  function scrollToIndex(
+    index: number,
+    scrollOptions?: NaosVirtualScrollToOptions,
+    there?: boolean,
+  ): void {
     const count = layout.length()
     if (count === 0) return
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
@@ -1043,7 +1062,6 @@ export function scaledContainerDriver(
       if (offsetChanged) syncRange(true, true)
       return
     }
-    const fromLogical = logicalScroll()
     if (pendingScroll !== null) {
       // This request wins over a correction still waiting for the render. The
       // DOM never got there, so the logical position stays where it was.
@@ -1065,12 +1083,13 @@ export function scaledContainerDriver(
     // Land on the exact logical target, not on the rounded DOM position
     // mapped back through the ratio (#377).
     if (smooth) {
+      const itemStart = layout.offset(clamped)
       smoothTarget = {
-        fromDom: currentDomContentScroll(),
-        fromLogical,
-        dom: logicalToDom(targetLogical),
-        // `overhang()` adds the part outside the list.
-        logical: clampLogical(targetLogical),
+        row: clamped,
+        // At the end, `"nearest"` would leave the row alone wherever it shows.
+        align:
+          align !== "nearest" ? align : targetLogical === itemStart - padStart ? "start" : "end",
+        rest: targetLogical - itemStart,
       }
     } else if (isScaled()) {
       anchorLogical(targetLogical)
@@ -1079,7 +1098,7 @@ export function scaledContainerDriver(
       // CSS smooth would animate toward a target the rows don't reach yet and
       // stop short: start it once they render.
       schedulePostRenderScroll(next, false, behavior)
-    } else {
+    } else if (!there || Math.abs(next - getScroll()) >= 1) {
       setScroll(next, behavior)
     }
 

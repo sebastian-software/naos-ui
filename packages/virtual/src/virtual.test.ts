@@ -5768,6 +5768,185 @@ describe("spacing between rows and the pinned end", () => {
     }
   })
 
+  it("glides to the row of a smooth jump in a scaled list while rows on the way turn out taller", async () => {
+    for (const [index, align] of [
+      [999, "end"],
+      [600, "start"],
+    ] as const) {
+      const list = createRenderedList({
+        kind: "scaled",
+        maxScrollSize: 20_000,
+        measured: true,
+        rowSize: (i) => (i < 100 ? 40 : 60),
+      })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(index, { align, behavior: "smooth" })
+        for (let step = 1; step < 40; step += 1) {
+          list.glideTo(step / 40)
+          await list.settle()
+        }
+        // The list got much longer, but the last step is no leap. Its own rows turn
+        // out taller, too, which moves the others by a few rows.
+        list.glideTo(0.999)
+        await list.settle()
+        const last = align === "end" ? list.driver.end - 1 : list.firstRow()
+        expect(Math.abs(last - index), `to ${index}`).toBeLessThanOrEqual(12)
+        list.glideTo(1)
+        await list.settle(true)
+        await list.settle()
+        expect(align === "end" ? list.belowEnd() : list.top(index), `to ${index}`).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("ends a smooth jump in a scaled list at its row when that is measured after the scroll", async () => {
+    for (const [align, at] of [
+      ["start", 0],
+      ["center", 0.5],
+      ["end", 1],
+      // From above, the row shows at the end.
+      ["nearest", 1],
+    ] as const) {
+      const list = createRenderedList({
+        kind: "scaled",
+        maxScrollSize: 20_000,
+        measured: true,
+        rowSize: (i) => (i < 100 ? 40 : 60),
+      })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(700, { align, behavior: "smooth" })
+        // The rows on the way move the target already.
+        for (const part of [0.3, 0.6, 0.9]) {
+          list.glideTo(part)
+          await list.settle()
+        }
+        list.glideTo(1)
+        await list.settle(true)
+        await list.settle()
+        expect(list.top(700), align).toBeCloseTo((400 - 60) * at, 0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("ends a smooth jump to the end of a chat at the message that came in meanwhile", async () => {
+    // Also where the scaled driver has nothing to scale, as in horizontal lists.
+    for (const maxScrollSize of [20_000, 1e6]) {
+      // The list ends further on, or, as its new rows are smaller, before the target.
+      for (const size of [40, 36]) {
+        const list = createRenderedList({
+          kind: "scaled",
+          maxScrollSize,
+          measured: true,
+          rowSize: (i) => (i < 1000 ? 40 : size),
+          anchor: "end",
+          everyRender: false,
+        })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(500, { align: "start" })
+          await list.settle(true)
+          list.append(20)
+          await list.settle()
+          list.driver.scrollToIndex(1019, { align: "end", behavior: "smooth" })
+          list.append()
+          for (const part of [0.5, 0.99, 1]) {
+            list.glideTo(part)
+            await list.settle(part === 1)
+          }
+          await list.settle()
+          expect(list.belowEnd(), `${maxScrollSize} ${size}`).toBeCloseTo(0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("forgets a smooth jump when an instant one replaces it", async () => {
+    const list = createRenderedList({ kind: "scaled" })
+    try {
+      await list.settle()
+      list.driver.scrollToIndex(600, { align: "start", behavior: "smooth" })
+      list.glideTo(0.5)
+      await list.settle()
+      list.driver.scrollToIndex(300, { align: "start", behavior: "instant" })
+      // The reader goes on right away, close to where the first jump went.
+      list.scrollBy(300 * 40 + 2)
+      await list.settle(true)
+      expect(list.position()).toBe(600 * 40 + 2)
+    } finally {
+      list.destroy()
+    }
+  })
+
+  it("goes on to the end when smaller rows stopped a smooth jump shortly before it", async () => {
+    const list = createRenderedList({
+      kind: "scaled",
+      maxScrollSize: 20_000,
+      measured: true,
+      rowSize: (i) => (i < 980 ? 40 : 34),
+    })
+    try {
+      await list.settle()
+      list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      list.glideTo(0.5)
+      await list.settle()
+      const target = 20_000 - 400
+      // The last rows render, and the list is shorter until they are measured.
+      list.glideTo(1)
+      await list.settle()
+      expect(list.position()).toBeLessThan(target - 10)
+      list.scrollEnd()
+      await list.settle()
+      expect(list.position()).toBe(target)
+      expect(list.belowEnd()).toBeCloseTo(0)
+    } finally {
+      list.destroy()
+    }
+  })
+
+  it("lets go of a smooth jump that the reader stopped, without a scrollend", async () => {
+    vi.useFakeTimers()
+    for (const measured of [false, true]) {
+      const list = createRenderedList({
+        kind: "scaled",
+        maxScrollSize: 20_000,
+        measured,
+        rowSize: (i) => (measured && i >= 100 ? 60 : 40),
+      })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(900, { align: "start", behavior: "smooth" })
+        for (let step = 1; step <= 20; step += 1) {
+          list.glideTo(step / 50)
+          await list.settle()
+        }
+        list.scrollBy(-100)
+        await list.settle()
+        const row = list.firstRow() + 2
+        const top = list.top(row)
+        vi.advanceTimersByTime(2000)
+        await list.settle()
+        expect(list.top(row), "nothing moves").toBeCloseTo(top)
+        // Rows follow the reader again, also in the direction of the jump.
+        for (let i = 0; i < 3; i += 1) {
+          list.scrollBy(20)
+          await list.settle()
+        }
+        expect(list.top(row)).toBeCloseTo(top - 60)
+      } finally {
+        list.destroy()
+      }
+    }
+    vi.useRealTimers()
+  })
+
   it("stays at its end when the viewport grows before the new rows are measured", async () => {
     for (const kind of KINDS) {
       const list = createRenderedList({

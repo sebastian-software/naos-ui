@@ -9,7 +9,7 @@ export function isSmooth(behavior: ScrollBehavior, element: Element): boolean {
 }
 
 /** Without a `scrollend` (Safari before 26.2), a scroll that stands still for this long has ended. */
-const STANDSTILL_MS = 1000
+export const STANDSTILL_MS = 1000
 
 /**
  * Two things about a scroll position that the browser doesn't tell: what it
@@ -24,7 +24,9 @@ type ScrollState = [
   /**
    * Whether a smooth scroll is running. Any other scroll would stop it halfway.
    * It ends at its target, when the user scrolls away from it, or when it
-   * stands still. With `untilEnd`, it runs until its `scrollend`.
+   * stands still. Until it came closer than at its start, a scroll that it
+   * replaces can still go on: Firefox keeps the speed, and WebKit paints some
+   * late frames. With `untilEnd`, it runs until its `scrollend`.
    */
   isRunning: (untilEnd?: boolean) => boolean,
   /**
@@ -51,10 +53,11 @@ export function scrollState(read: () => number): ScrollState {
     },
     (px, behavior, element) => {
       const smooth = isSmooth(behavior, element)
-      from = landed = read()
-      exact = Math.abs(landed - px) < 1 ? px : landed
-      target = smooth && exact !== px ? px : NaN
+      target = NaN
       distance = Infinity
+      exact = landed = from = read()
+      if (Math.abs(px - from) < 1) exact = px
+      else if (smooth) target = px
       return smooth
     },
     (untilEnd) => {
@@ -63,7 +66,12 @@ export function scrollState(read: () => number): ScrollState {
         distance = left
         movedAt = Date.now()
       }
-      if (left > distance + 1 || Date.now() > movedAt + STANDSTILL_MS) target = NaN
+      if (
+        Date.now() > movedAt + STANDSTILL_MS ||
+        (left > distance + 1 && distance < Math.abs(target - from))
+      ) {
+        target = NaN
+      }
       return target === target && (untilEnd || left >= 1)
     },
     () => {
