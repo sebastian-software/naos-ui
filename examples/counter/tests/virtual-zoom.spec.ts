@@ -267,6 +267,31 @@ for (const [name, options] of Object.entries(LISTS) as [string, Options][]) {
   })
 }
 
+test("rounded positions don't add up in a scaled list with zoom", async ({ page }) => {
+  const moved: Record<string, number> = {}
+  for (const measured of [false, true]) {
+    for (const row of [300, 517, 744]) {
+      const list = await driverList(page, { ...LISTS["that is scaled"], zoom: 0.9, measured })
+      moved[`${measured ? "measured" : "fixed"}, ${row}`] = await list.evaluate(
+        async (list, row) => {
+          list.driver.scrollToIndex(row, { align: "start", behavior: "instant" })
+          await list.settle()
+          const [before] = list.gaps(row)
+          // Rows come and go above the reader.
+          for (let i = 1; i <= 24; i += 1) {
+            const from = i % 2 ? -20 : 0
+            list.set(Array.from({ length: 1000 - from }, (_, at) => ({ id: from + at })))
+            await list.settle(2)
+          }
+          return Math.abs(list.gaps(row)[0] - before)
+        },
+        row,
+      )
+    }
+  }
+  expect(Math.max(...Object.values(moved)), JSON.stringify(moved)).toBeLessThan(3)
+})
+
 for (const options of [LISTS["in a scroll box"], LISTS["that is scaled"]] as Options[]) {
   test(`a ${options.kind} list works where client rects don't contain the zoom`, async ({
     page,

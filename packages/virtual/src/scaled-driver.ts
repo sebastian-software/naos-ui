@@ -9,7 +9,7 @@ import {
   syncSpacer,
   zoomOf,
 } from "./dom.js"
-import { goesOn, isSmooth, scrollPadding, scrollState } from "./scroll-state.js"
+import { goesOn, isSmooth, roundingOf, scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -428,7 +428,7 @@ export function scaledContainerDriver(
   /** Re-reads the DOM position a programmatic scroll landed on, so browser rounding can't move the logical position. */
   function syncAnchorDom(): void {
     const dom = currentDomContentScroll()
-    if (Math.abs(dom - anchorDom) <= 1) anchorDom = dom
+    if (Math.abs(dom - anchorDom) <= roundingOf(zoom)) anchorDom = dom
   }
 
   function currentDomContentScroll(): number {
@@ -1071,10 +1071,8 @@ export function scaledContainerDriver(
     const offsetChanged = refreshOffset()
     syncSpacing(start, true)
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
-    if (targetLogical === null) {
-      if (offsetChanged) syncRange(true, true)
-      return
-    }
+    // The row shows already, but the viewport can have changed.
+    if (targetLogical === null) return syncRange(true, true)
     if (pendingScroll !== null) {
       // This request wins over a correction still waiting for the render. The
       // DOM never got there, so the logical position stays where it was.

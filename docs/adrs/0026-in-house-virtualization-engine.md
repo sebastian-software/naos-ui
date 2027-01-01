@@ -162,7 +162,7 @@ ones. So the drivers compare the client rect of the list with its `offsetWidth`.
 One case stays wrong: lists on the page in Safari before 26.4, which mixes both
 kinds of pixels in one client rect.
 
-WebKit rounds positions twice with `zoom`, so smooth jumps allow
+WebKit rounds positions twice with `zoom`, so smooth jumps and scaled lists allow
 for a bit more there. The `scroll-padding` of the page always counts in pixels of
 the list, so rows stay clear of a sticky header that has the same `zoom` as they
 do. A `zoom` on the list itself, inside its scroll container, isn't covered: the

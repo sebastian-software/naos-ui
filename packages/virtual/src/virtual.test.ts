@@ -5632,6 +5632,24 @@ describe("spacing between rows and the pinned end", () => {
     }
   })
 
+  it("renders a row that a jump finds in a viewport that grew with the CSS zoom gone", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, zoom: 2, maxScrollSize: 20_000 })
+      try {
+        await list.settle()
+        // Only the viewport of the window has more room for the list then.
+        list.setZoom(1)
+        if (kind !== "window") list.setViewport(800)
+        list.driver.scrollToIndex(16)
+        await list.flush()
+        expect(list.driver.end, kind).toBeGreaterThan(16)
+        expect(list.top(16), kind).toBeGreaterThan(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
   it("doesn't look for a CSS zoom while the reader scrolls", async () => {
     for (const kind of KINDS) {
       const list = createRenderedList({ kind, measured: true, rowSize: (i) => 40 + (i % 3) })
