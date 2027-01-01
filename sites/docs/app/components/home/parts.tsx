@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "ardo/react"
 import { StationLabel } from "kerameikos/ui"
 
 import { withBase } from "../../site"
+import { Wall } from "./BuildingSite"
+import { FRONT } from "./masonry/site"
 
 type PhotoProps = {
   alt: string
@@ -51,6 +53,8 @@ type StopProps = {
   /** Where the text stands. The cord follows it and always comes back to the left. */
   side: "left" | "right"
   title: ReactNode
+  /** The courses of the wall the cord crosses on its way to this stop. */
+  wall?: number
 }
 
 const NUMERALS = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"]
@@ -71,7 +75,7 @@ export function StopLabel({
   useEffect(() => {
     const element = label.current
     if (!element || matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    if (element.getBoundingClientRect().top < innerHeight * 0.8) return
+    if (element.getBoundingClientRect().top < innerHeight * FRONT) return
     setReached(false)
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -79,14 +83,15 @@ export function StopLabel({
         setReached(true)
         observer.disconnect()
       },
-      { rootMargin: "0px 0px -22% 0px" },
+      // Where the plumb bob hangs.
+      { rootMargin: `0px 0px ${(FRONT - 1) * 100}% 0px` },
     )
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
 
   return (
-    <div ref={label} className="stop__label">
+    <div ref={label} className="stop__label" data-reached={reached ? "" : undefined}>
       <StationLabel
         numeral={NUMERALS[number]}
         name={name}
@@ -100,15 +105,31 @@ export function StopLabel({
 }
 
 /** The cord changes sides: down, across, down, held by a pin at each corner. */
-function Turn({ to }: { to: "left" | "right" }) {
-  return <div className={`turn turn--${to}`} aria-hidden="true" />
+function Turn({ to, wall }: { to: "left" | "right"; wall?: number }) {
+  return (
+    <div className={`turn turn--${to} ${wall ? "turn--walled" : ""}`} aria-hidden="true">
+      {wall ? <Wall courses={wall} /> : null}
+      <span className="turn__cord" data-cord="turn" />
+    </div>
+  )
 }
 
-export function Stop({ below, bridge, children, id, media, name, number, side, title }: StopProps) {
+export function Stop({
+  below,
+  bridge,
+  children,
+  id,
+  media,
+  name,
+  number,
+  side,
+  title,
+  wall,
+}: StopProps) {
   return (
     <section className={`stop stop--${side}`} id={id} aria-labelledby={`${id}-title`}>
-      {side === "right" ? <Turn to="right" /> : null}
-      <div className="stop__columns">
+      {side === "right" ? <Turn to="right" wall={wall} /> : null}
+      <div className="stop__columns" data-cord="run">
         <div className="stop__text">
           {bridge ? <p className="bridge">{bridge}</p> : null}
           <StopLabel name={name} number={number} />
@@ -118,7 +139,11 @@ export function Stop({ below, bridge, children, id, media, name, number, side, t
         <div className="stop__media">{media}</div>
       </div>
       {side === "right" ? <Turn to="left" /> : null}
-      {below ? <div className="stop__below">{below}</div> : null}
+      {below ? (
+        <div className="stop__below" data-cord="run">
+          {below}
+        </div>
+      ) : null}
     </section>
   )
 }

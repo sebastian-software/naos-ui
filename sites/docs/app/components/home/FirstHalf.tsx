@@ -5,6 +5,7 @@ import { Sign, Surface } from "kerameikos/ui"
 import element from "../../data/home-element.json"
 import widgetSize from "../../data/widget-size.json"
 import { REPOSITORY, withBase } from "../../site"
+import { Stand } from "./BuildingSite"
 import { Also, AlsoItem, Block, kilobytes, Note, Photo, Stop, StopLabel, Tablet } from "./parts"
 import { Recipes } from "./Recipes"
 import { WithoutScript } from "./Workbench"
@@ -85,7 +86,9 @@ export function Opening() {
           </li>
         </ul>
       </div>
-      <div className="opening__drop" aria-hidden="true" />
+      <div className="turn opening__drop" aria-hidden="true">
+        <span className="turn__cord" data-cord="turn" />
+      </div>
     </section>
   )
 }
@@ -191,6 +194,7 @@ function Compiled() {
       number={2}
       name="Compiled"
       side="right"
+      wall={2}
       bridge="So far it’s TypeScript, and no browser reads that. Something has to turn it into a thing a page can hold."
       title="The build turns it into an element the browser knows."
       media={
@@ -244,7 +248,7 @@ function Weighed() {
       id="weighed"
       aria-labelledby="weighed-title"
     >
-      <div className="weighed__inner">
+      <div className="weighed__inner" data-cord="run">
         <div className="weighed__text">
           <StopLabel name="Weighed" number={3} tone="light" />
           <h2 id="weighed-title">
@@ -424,6 +428,7 @@ export function FirstHalf() {
     <>
       <Written />
       <Compiled />
+      <Stand courses={4} />
       <Weighed />
       <Placed />
       <Standing />

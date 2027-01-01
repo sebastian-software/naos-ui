@@ -5,6 +5,7 @@ import { FONT_HOST } from "kerameikos/ui"
 import type { ArdoMetaDescriptor } from "ardo/runtime"
 import config from "virtual:ardo/config"
 
+import { BuildingSite, Wall } from "../components/home/BuildingSite"
 import { Close, Why } from "../components/home/Close"
 import { FirstHalf, Opening } from "../components/home/FirstHalf"
 import { SecondHalf } from "../components/home/SecondHalf"
@@ -50,12 +51,13 @@ export function meta(): ArdoMetaDescriptor[] {
  */
 export default function Home() {
   return (
-    <div className="naos-home">
+    <BuildingSite>
       <Opening />
       <FirstHalf />
       <SecondHalf />
+      <Wall courses={3} tag="<acme-wall-calculator>" />
       <Close />
       <Why />
-    </div>
+    </BuildingSite>
   )
 }
