@@ -27,7 +27,7 @@ one coordinated 2.x version. The native packages are installed through
 | `@naos-ui/compiler` | Node boundary and native loader. | Preview |
 | `@naos-ui/compiler-wasm` | WebAssembly compiler fallback for platforms without a native package. Install it explicitly. | Experimental |
 | `@naos-ui/vite` | Vite plugin. | Preview |
-| `@naos-ui/unplugin` | [Component transform](/guide/oxc-tools/) for Rolldown, tsdown, Rollup, and Vite. | Experimental |
+| `@naos-ui/unplugin` | [Component transform](/guide/oxc-tools/) for Rolldown, tsdown, Rollup, and Vite. | Preview |
 | `@naos-ui/cli` | Minimal compile, prerender, and info binary. | Preview |
 
 ## Stability Tiers
@@ -47,6 +47,11 @@ packages may break in minors and are explicitly flagged in
 
 A tier applies to a package's documented public API; internal modules (such as
 `@naos-ui/runtime/internal`) carry no compatibility promise.
+
+A single export can have a lower tier than its package. The
+[API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md)
+lists the tier of each export. For example, `@naos-ui/unplugin/factory` stays
+Experimental, because its types come from unplugin.
 
 ## Native Packages
 

@@ -47,6 +47,18 @@ leaves dependencies as imports, so every library on a page shares one runtime.
 If you use `<For virtual>` or `motion`, add `@naos-ui/virtual` or
 `@naos-ui/motion` as well.
 
+### Load Elements One By One
+
+Importing `my-library` registers every element it exports. To let people load
+just one, give each component its own entry, as in
+`entry: ["src/index.ts", "src/*.wc.tsx"]`, and list the entries under `exports`
+in your `package.json`.
+
+Registering an element is a side effect, so leave `sideEffects` out of your
+`package.json`. With `false`, bundlers drop the registration and the element
+never shows up. Listing only your entry points isn't safe either: tsdown can
+move a component that several of them share into a file of its own.
+
 ### Types
 
 The declarations describe what the package really exports, the element class:
