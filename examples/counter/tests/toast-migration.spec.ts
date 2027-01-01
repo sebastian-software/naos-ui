@@ -186,3 +186,29 @@ test.describe("several toasts leaving at once (#663)", () => {
     })
   }
 })
+
+test("a toast pushed out as it arrives is announced once it is shown", async ({ page }) => {
+  await page.goto("/")
+  await page.evaluate(() => {
+    document.querySelectorAll("naos-toast-root").forEach((root) => root.remove())
+    const area = document.createElement("div")
+    area.id = "toast-announced"
+    area.innerHTML =
+      `<naos-toast-root></naos-toast-root>` +
+      Array.from(
+        { length: 5 },
+        (_, index) => `<naos-toast title="Burst ${index}" duration="60000"></naos-toast>`,
+      ).join("")
+    document.body.append(area)
+  })
+  const region = page.locator("#toast-announced naos-toast-root [part~='root']")
+  await expect(region).toHaveAttribute("data-side", "bottom")
+  await page.locator("#toast-announced naos-toast").evaluateAll((toasts) => {
+    for (const toast of toasts) toast.shadowRoot!.querySelector("button")!.click()
+  })
+  const live = page.locator("[aria-live='polite']")
+  await expect(live.filter({ hasText: "Burst 4" })).not.toHaveCount(0)
+  await expect(live.filter({ hasText: "Burst 0" })).toHaveCount(0)
+  await region.locator("[part~='close']").first().click()
+  await expect(live.filter({ hasText: "Burst 0" })).not.toHaveCount(0)
+})

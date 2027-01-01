@@ -9,33 +9,53 @@ const notifications = createToaster<string | Node>({ duration: 5000 })
 export const maxVisibleToasts = 4
 
 /**
- * A region builds an element for each toast it gets to see. It can only take
- * the element away again once it is bound, a microtask later, so the ones that
- * newer toasts push out before that pile up, and each costs more than the last.
- * That is why a region sees the first full set of toasts added in one go right
- * away, which replaces the ones shown so far, and skips to the newest after it.
+ * A region builds an element for each toast it gets to see. One that newer
+ * toasts push out in the same task is only taken away in a microtask, so these
+ * pile up, and each costs more than the last. That is why a region sees just
+ * the first and the newest set of toasts added in one go: the first right away,
+ * which replaces the ones shown so far, and the newest in a microtask. Both
+ * come one by one, as focus and the order of the timeouts depend on it.
  */
-const subscribe = notifications.subscribe
+const { subscribe, toasts: allToasts } = notifications
+let shownToasts: ReturnType<typeof allToasts> | undefined
+notifications.toasts = () => shownToasts ?? allToasts()
 notifications.subscribe = (listener) => {
-  let count = notifications.toasts().length
+  let count = allToasts().length
   let added = 0
-  let skipped = false
+  let skipped = 0
   const settle = () => {
+    const toasts = allToasts()
+    const newest = toasts.slice(0, Math.min(skipped, maxVisibleToasts))
+    const first = toasts.slice(skipped, added)
+    // Leaves out the toasts this burst pushed out: their time starts when they
+    // are shown again.
+    const older = toasts.slice(added)
     added = 0
-    if (!skipped) return
-    skipped = false
-    listener()
+    skipped = 0
+    for (let left = newest.length; left--;) {
+      shownToasts = [...[...newest.slice(left), ...first].slice(0, maxVisibleToasts), ...older]
+      listener()
+      shownToasts = undefined
+      // A handler added or closed a toast, so the region has seen them all.
+      if (toasts !== allToasts()) return listener()
+    }
   }
   const unsubscribe = subscribe(() => {
+    shownToasts = undefined
     const previous = count
-    count = notifications.toasts().length
-    const isNew = count > previous
-    if (isNew && added++ === 0) queueMicrotask(settle)
-    skipped = isNew && added > maxVisibleToasts
-    if (!skipped) listener()
+    count = allToasts().length
+    if (count > previous) {
+      if (added++ === 0) queueMicrotask(settle)
+      if (added > maxVisibleToasts) {
+        skipped++
+        return
+      }
+    }
+    skipped = 0
+    listener()
   })
   return () => {
-    skipped = false
+    skipped = 0
     unsubscribe()
   }
 }
@@ -96,7 +116,7 @@ export function bindToastRegion(
     if (!disposed && !region.matches(":focus-within")) clearFocusHold()
   }
   const sync = () => {
-    const queued = new Set(notifications.toasts().map((toast) => toast.id))
+    const queued = new Set(allToasts().map((toast) => toast.id))
     const next = new Set([...queued].slice(0, maxVisibleToasts))
     let leftVisible = false
     for (const id of reported) {

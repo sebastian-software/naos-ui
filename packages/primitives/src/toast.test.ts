@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flush, mount } from "@naos-ui/testing"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import "../dist/toast.mjs"
 import "../dist/toast-root.mjs"
@@ -108,6 +108,44 @@ describe("naos-toast and naos-toast-root", () => {
     while (region.queryPart("close")) {
       region.queryPart<HTMLButtonElement>("close")!.click()
       await flush()
+    }
+  })
+
+  it("lets toasts added in one go time out in order", async () => {
+    const region = await mount("naos-toast-root")
+    const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
+    const toast = await mount("naos-toast", { props: { duration: 30 } })
+    const created = toast.capture<{ id: string }>("naos-create")
+    for (let index = 0; index < 8; index += 1)
+      toast.queryPart<HTMLButtonElement>("trigger")!.click()
+    await vi.waitFor(() => expect(region.queryPart("close")).toBeNull())
+    const ids = created.details.map(({ id }) => id)
+    const gone = statuses.details.filter(({ status }) => status === "unmounted")
+    expect(gone.slice(0, 4).map(({ id }) => id)).toEqual(ids.slice(4))
+  })
+
+  it("keeps the time of a toast that newer ones push out", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const region = await mount("naos-toast-root")
+      const toast = await mount("naos-toast", { props: { duration: 5000 } })
+      const created = toast.capture<{ id: string }>("naos-create")
+      for (let index = 0; index < 5; index += 1)
+        toast.queryPart<HTMLButtonElement>("trigger")!.click()
+      // The same task goes on for longer than a toast stays.
+      vi.setSystemTime(Date.now() + 10_000)
+      await flush()
+      region.queryPart<HTMLButtonElement>("close")!.click()
+      await flush()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const shown = [...region.queryPart("root")!.querySelectorAll("ui-toast")]
+      expect(shown.at(-1)?.getAttribute("toast")).toBe(created.details[0]!.id)
+      while (region.queryPart("close")) {
+        region.queryPart<HTMLButtonElement>("close")!.click()
+        await flush()
+      }
+    } finally {
+      vi.useRealTimers()
     }
   })
 })
