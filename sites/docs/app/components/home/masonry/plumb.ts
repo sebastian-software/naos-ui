@@ -26,6 +26,9 @@ interface View {
   top: number
 }
 
+/** The part of the window that the page's header covers. */
+const HEADER = 72
+
 export class Plumb {
   #anchor = 0
   #anchorSpeed = 0
@@ -62,26 +65,29 @@ export class Plumb {
 
   /**
    * Lets time pass. The bob wants to hang at `goal`, and `pull` is how hard the page just sped up
-   * or stopped. Returns whether it still moves.
+   * or stopped. It only takes its time to change sides where that shows in `view`. Returns
+   * whether it still moves.
    */
-  step(seconds: number, goal: number, pull: number): boolean {
+  step(seconds: number, goal: number, pull: number, view: View): boolean {
     const { crossings, end, start } = this.lane
     let wanted = clamp(goal, start.y, end)
     if (Math.abs(this.y - wanted) > innerHeight * 1.5) this.settle(goal)
 
     let side = this.#tie.x
+    const shows = ({ line }: Crossing) =>
+      line.y > view.top + HEADER && line.y < view.bottom && this.y < view.bottom
     const next = crossings[this.#passed]
     const last = crossings[this.#passed - 1]
     if (next && next.line.span === 1 && this.y > next.line.y + 24) {
       // Past the next line: the cord runs along it to the other side and takes the bob with it.
       this.#passed += 1
-      this.#anchor = next.from
+      this.#anchor = shows(next) ? next.from : next.to
       this.#anchorSpeed = 0
       side = next.to
       next.line.string.strike(0.2, 6)
     } else if (last && wanted < last.line.y + 20) {
       // Back up: first to the side it came from, then past the line.
-      if (Math.abs(this.#anchor - last.from) < 3) {
+      if (!shows(last) || Math.abs(this.#anchor - last.from) < 3) {
         this.#passed -= 1
         this.#anchorSpeed = 0
         side = this.#tie.x

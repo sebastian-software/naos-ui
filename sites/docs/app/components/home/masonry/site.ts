@@ -371,8 +371,9 @@ export function raise(root: HTMLElement, canvas: HTMLCanvasElement, quarry: Quar
       if (first) plumb.settle(goal)
       const near =
         start.y < y + innerHeight + 200 && (plumb.y > y - 300 || goal < end + innerHeight)
-      if (near) busy = plumb.step(seconds, goal, pull) || busy
-      else if (Math.abs(clamp(goal, start.y, end) - plumb.y) > 1) plumb.settle(goal)
+      if (near) {
+        busy = plumb.step(seconds, goal, pull, { bottom: y + innerHeight, top: y }) || busy
+      } else if (Math.abs(clamp(goal, start.y, end) - plumb.y) > 1) plumb.settle(goal)
     }
 
     if (gate && seesGate) {
