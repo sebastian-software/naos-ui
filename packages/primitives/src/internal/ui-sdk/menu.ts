@@ -200,6 +200,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       )
       stopLayer = registerOverlayLayer({
         element,
+        surface: positioner,
         doc: element.ownerDocument,
         modal: false,
         dismissOnOutsidePress: true,
@@ -243,7 +244,8 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
         }, 0)
       }
     }
-    if (notify) onOpen(next)
+    // A close or focus listener may have switched it back by now.
+    if (notify && open === next) onOpen(next)
   }
   function choose(item: HTMLElement) {
     if (disabled() || item.hasAttribute("disabled")) return

@@ -78,6 +78,7 @@ export function bindHover({
       )
       stopLayer = registerOverlayLayer({
         element,
+        surface: positioner,
         doc: element.ownerDocument,
         modal: false,
         dismissOnOutsidePress: true,

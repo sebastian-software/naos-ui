@@ -32,6 +32,7 @@ export function bindDropdown({ element, initialOpen, onOpen, root }: BindDropdow
 
   const layer: OverlayLayer = {
     element,
+    surface: panel,
     doc: element.ownerDocument,
     modal: false,
     containsPress: (event) => event === insidePress || event.composedPath().includes(element),
@@ -72,9 +73,10 @@ export function bindDropdown({ element, initialOpen, onOpen, root }: BindDropdow
       releaseLayer = registerOverlayLayer(layer)
     } else {
       closeDescendantLayers(element)
-      if (focusTrigger) trigger.focus()
+      if (focusTrigger && !open) trigger.focus()
     }
-    if (notify) onOpen(next)
+    // A close or focus listener may have switched it back by now.
+    if (notify && open === next) onOpen(next)
   }
 
   trigger.addEventListener(

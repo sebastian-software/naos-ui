@@ -71,6 +71,7 @@ export function bindNativePopover({
 
   const layer: OverlayLayer = {
     element,
+    surface: positioner,
     doc: element.ownerDocument,
     modal,
     focusContainer: content,
@@ -194,7 +195,8 @@ export function bindNativePopover({
       }
     }
 
-    if (notify) onOpen(next)
+    // A close or focus listener may have switched it back by now.
+    if (notify && open === next) onOpen(next)
     return open
   }
 
