@@ -339,8 +339,8 @@ importers:
         specifier: ^1.60.0
         version: 1.66.1
       kerameikos:
-        specifier: github:sebastian-software/kerameikos#eb0930927754961f51b0909c3bd277fcfea9c755
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
+        specifier: github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -742,8 +742,8 @@ importers:
         specifier: ^6.9.1
         version: 6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2)
       kerameikos:
-        specifier: github:sebastian-software/kerameikos#eb0930927754961f51b0909c3bd277fcfea9c755
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
+        specifier: github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
     devDependencies:
       '@naos-ui/compiler':
         specifier: workspace:^
@@ -803,8 +803,8 @@ importers:
         specifier: ^4.1.0
         version: 4.8.2
       kerameikos:
-        specifier: github:sebastian-software/kerameikos#eb0930927754961f51b0909c3bd277fcfea9c755
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
+        specifier: github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
       shiki:
         specifier: ^4.1.0
         version: 4.8.2
@@ -846,8 +846,8 @@ importers:
         specifier: workspace:^
         version: link:../../packages/vite
       kerameikos:
-        specifier: github:sebastian-software/kerameikos#eb0930927754961f51b0909c3bd277fcfea9c755
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
+        specifier: github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1)
     devDependencies:
       '@naos-ui/compiler':
         specifier: workspace:^
@@ -3201,8 +3201,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755:
-    resolution: {gitHosted: true, integrity: sha512-Ppr1Flhze+AoBdLCkadQgyh/UXmu9we/cDpXLV2ow4otkVPhEwNej6Rhpr5G+VwUkuYpTX9WhJSaTYtBzSzLFw==, tarball: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755}
+  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3:
+    resolution: {gitHosted: true, integrity: sha512-iQ8aoUcMABGxQL5ouyrJ+m2iW+hHRa9WA7/jirhClBk2oyUXUDNni24Ud3j2OszbMgTZzkUJ9Gp6FkwRAu6Mdg==, tarball: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3}
     version: 0.3.0
     peerDependencies:
       ardo: '>=6.6.0'
@@ -5730,7 +5730,7 @@ snapshots:
 
   json5@2.2.3: {}
 
-  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/eb0930927754961f51b0909c3bd277fcfea9c755(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1):
+  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/f790b4535ce59ef2c49038d53dd920a71a293df3(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2))(react@19.3.1):
     optionalDependencies:
       ardo: 6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(typescript@7.1.2)
       react: 19.3.1
