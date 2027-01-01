@@ -275,6 +275,19 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
       onScroll()
       flushPendingJump()
       alignAt = hooks.getScrollOffset()
+      // Rows measured on the way can have moved the target.
+      realign()
+    }
+
+    /** Scrolls on when the row that a jump goes to isn't where it was. */
+    function realign(): void {
+      if (!pendingAlign || deferringJump) return
+      const nextTop = hooks.targetOffsetForIndex(pendingAlign.index, pendingAlign.align)
+      if (nextTop !== null && Math.abs(nextTop - hooks.getScrollOffset()) > 1) {
+        hooks.setScrollOffset(nextTop)
+        alignAt = hooks.getScrollOffset()
+      }
+      if (--pendingAlign.remaining <= 0) pendingAlign = null
     }
 
     function bumpScrollEndFallback(): void {
@@ -305,13 +318,11 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
     }
 
     function listen(add: boolean): void {
+      if (!watchIosTouch) return
       const method = add ? "addEventListener" : "removeEventListener"
       const opts = { passive: true }
-      target[method]("scrollend", finishDeferral)
-      if (watchIosTouch) {
-        target[method]("touchend", handleTouchEnd, opts)
-        target[method]("touchcancel", handleTouchEnd, opts)
-      }
+      target[method]("touchend", handleTouchEnd, opts)
+      target[method]("touchcancel", handleTouchEnd, opts)
     }
 
     listen(true)
@@ -366,17 +377,10 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
         if (anchorOffsetBefore < anchorScroll) pendingJump += size(anchorIndex) - anchorSizeBefore
       }
 
-      if (!deferringJump) flushPendingJump()
+      // A smooth jump to the end has arrived once the list is pinned there.
+      if (!deferringJump || pinEnd) flushPendingJump()
       else if (pendingJump !== 0) bumpScrollEndFallback()
-
-      if (pendingAlign && !deferringJump) {
-        const nextTop = hooks.targetOffsetForIndex(pendingAlign.index, pendingAlign.align)
-        if (nextTop !== null && Math.abs(nextTop - hooks.getScrollOffset()) > 1) {
-          hooks.setScrollOffset(nextTop)
-          alignAt = hooks.getScrollOffset()
-        }
-        if (--pendingAlign.remaining <= 0) pendingAlign = null
-      }
+      realign()
 
       if (changed) hooks.onLayoutChanged(pendingJump)
     }
@@ -426,8 +430,9 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
         ro?.unobserve(element)
       },
       onScroll,
+      onScrollEnd: finishDeferral,
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
-        pendingAlign = { index, align, remaining: 2 }
+        pendingAlign = { index, align, remaining: smooth ? 3 : 2 }
         // A smooth scroll is still at its start; remember where it is headed.
         const smoothTarget = smooth ? hooks.targetOffsetForIndex(index, align) : null
         alignAt = smoothTarget ?? hooks.getScrollOffset()

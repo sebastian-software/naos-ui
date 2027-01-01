@@ -197,7 +197,9 @@ export function windowDriver(
     pendingScrollY = scrollOverride = null
     // A jump can have replaced it.
     if (destroyed || target === null || isHidden()) return
-    scrollWindowTo(target)
+    // Without a `scrollend`, WebKit's smooth jump may be in its last frame. It
+    // never fires one when it is stopped there.
+    if (Math.abs(target - getY()) >= 1 || !isRunning(true)) scrollWindowTo(target)
     lastScrollY = getY()
     measurer?.onScroll(true)
     // Rows too far away until now didn't show their spacing, and it can have
@@ -243,8 +245,6 @@ export function windowDriver(
   const hooks = {
     getScrollOffset: () => (scrollOverride ?? getY()) - containerOffset,
     setScrollOffset(px: number) {
-      // The scroll that brought the list to its end can still be unreported.
-      if (!pinnedToEnd) updatePinEnd(getY())
       if (pinnedToEnd) return schedulePostRenderScroll(maxScroll(), true)
       const nextY = Math.max(0, px + containerOffset)
       // It counts from a scroll that still waits, and replaces that.
@@ -292,10 +292,10 @@ export function windowDriver(
   }
 
   function handleScrollEnd(): void {
-    ended()
+    if (destroyed || !ended()) return
     updatePinEnd(getY())
+    measurer?.onScrollEnd()
     lastScrollY = getY()
-    if (destroyed) return
     if (refreshOffset()) syncRange(true)
     syncSpacing(start)
   }

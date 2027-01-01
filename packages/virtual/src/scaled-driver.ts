@@ -593,7 +593,9 @@ export function scaledContainerDriver(
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     const from = getScroll()
-    setScroll(clamped, pendingBehavior)
+    // Without a `scrollend`, WebKit's smooth jump may be in its last frame. It
+    // never fires one when it is stopped there.
+    if (Math.abs(clamped - from) >= 1 || !isRunning(true)) setScroll(clamped, pendingBehavior)
     const animated = pendingBehavior !== "instant"
     lastScroll = getScroll()
     // An animation that can't move fires no scroll events to end its target.
@@ -699,9 +701,7 @@ export function scaledContainerDriver(
     setScrollOffset(px: number, correction?: number) {
       const position = correction ? px - includedJump : px
       deferredJump = includedJump = 0
-      // The scroll that brought the list to its end can still be unreported.
-      if (!pinnedToEnd) updatePinEnd(getScroll())
-      if (pinnedToEnd) {
+      if (hooks.isPinnedToEnd()) {
         scheduleEnd(true)
         return
       }
@@ -718,7 +718,11 @@ export function scaledContainerDriver(
       }
     },
     getViewportSize: () => viewportSize,
-    isPinnedToEnd: () => pinnedToEnd,
+    isPinnedToEnd() {
+      // The scroll that brought the list to its end can still be unreported.
+      if (!pinnedToEnd) updatePinEnd(getScroll())
+      return pinnedToEnd
+    },
     // The reachable destination, so a finished smooth scroll matches it.
     // Scaled targets are already clamped, and scrolls land on them exactly.
     targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign) {
@@ -766,10 +770,10 @@ export function scaledContainerDriver(
    * follow, so nothing moves on screen.
    */
   function handleScrollEnd(): void {
+    if (destroyed || !ended()) return
     smoothTarget = null
-    ended()
-    if (destroyed) return
     updatePinEnd(getScroll())
+    measurer?.onScrollEnd()
     lastScroll = getScroll()
     syncSpacing(start)
     const offsetChanged = refreshOffset()
@@ -822,9 +826,7 @@ export function scaledContainerDriver(
   /**
    * Re-resolves the scroller and measures it: an unsized `overflow: auto`
    * ancestor stops counting once it grows with its rows (#341). Scrollers it
-   * leaves stay observed, so it comes back when one starts to overflow. A
-   * measurer keeps its `scrollend` listener on the first scroller; its fallback
-   * timer ends deferred corrections instead.
+   * leaves stay observed, so it comes back when one starts to overflow.
    */
   function followScroller(): void {
     const next = resolve()

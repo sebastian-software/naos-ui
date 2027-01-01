@@ -4649,6 +4649,7 @@ describe("spacing between rows and the pinned end", () => {
     let viewport = 400
     let scrollPos = 0
     let reads = 0
+    let scrolls = 0
     let scale = 1
     let renders = 0
     let persisted: number[] = []
@@ -4692,7 +4693,10 @@ describe("spacing between rows and the pinned end", () => {
       innerHeight: { get: () => viewport },
     })
     // A test moves a smooth scroll along itself.
+    let glide = [0, 0]
     win.scrollTo = ({ top, behavior }) => {
+      scrolls += 1
+      glide = [scrollPos, top ?? scrollPos]
       if (behavior !== "smooth") scrollPos = clampScroll(top ?? scrollPos)
     }
     if (!isWindow) list.scrollTo = win.scrollTo
@@ -4885,6 +4889,20 @@ describe("spacing between rows and the pinned end", () => {
         const taken = reads
         reads = 0
         return taken
+      },
+      /** Moves a smooth scroll along: 1 is its target. */
+      glideTo(part: number) {
+        scrollPos = clampScroll(glide[0]! + (glide[1]! - glide[0]!) * part)
+      },
+      /** How often the driver scrolled. */
+      takeScrolls() {
+        const taken = scrolls
+        scrolls = 0
+        return taken
+      },
+      /** Reports the size of a row that changed. */
+      measureRow(i: number) {
+        ro.measure([[rows.get(i)!, sizeOf(i)]])
       },
       destroy() {
         driver.destroy()
@@ -5305,6 +5323,7 @@ describe("spacing between rows and the pinned end", () => {
         // The correction for the smaller row waits for `scrollend`.
         list.scrollBy(end - 4.4 - list.position())
         await list.settle()
+        list.scrollBy(1)
         list.scrollEnd()
         await list.settle()
         expect(list.belowEnd(), kind).toBeCloseTo(0)
@@ -5314,6 +5333,232 @@ describe("spacing between rows and the pinned end", () => {
       } finally {
         list.destroy()
       }
+    }
+  })
+
+  it("ignores the end of an earlier scroll when a smooth jump starts", async () => {
+    for (const kind of KINDS) {
+      for (const measured of [false, true]) {
+        let above = 40
+        const list = createRenderedList({
+          kind,
+          measured,
+          rowSize: (i) => (i === 97 ? above : 40),
+          // The scaled list has more rows than its scroller can hold.
+          maxScrollSize: 20_000,
+        })
+        const name = `${kind} ${measured}`
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(100, { align: "start" })
+          await list.settle()
+          const from = list.position()
+          list.driver.scrollToIndex(700, { align: "start", behavior: "smooth" })
+          // Browsers report it in the next frame.
+          list.scrollEnd()
+          expect(list.driver.anchorRange(), name).toBeUndefined()
+          // Correcting the position now would stop the jump.
+          if (measured) {
+            above = 52
+            list.measureRow(97)
+            await list.settle()
+          }
+          expect(list.position(), name).toBe(from)
+
+          for (const part of [0.3, 0.8, 1]) {
+            list.glideTo(part)
+            await list.settle()
+          }
+          list.scrollEnd()
+          await list.settle()
+          expect(Math.abs(list.top(700)), name).toBeLessThan(1)
+          expect(list.driver.anchorRange(), name).toBeDefined()
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("doesn't scroll again in the last frame of a smooth jump to its end", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, anchor: "end" })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(500, { align: "start" })
+        await list.settle(true)
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.scrollBy(1e6)
+        await list.settle()
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+        list.takeScrolls()
+        // Spacers can change the size of the list by a fraction of a pixel.
+        list.driver.measure()
+        await list.settle()
+        expect(list.takeScrolls(), kind).toBe(0)
+        list.scrollEnd()
+        list.driver.measure()
+        await list.settle()
+        expect(list.takeScrolls(), kind).toBe(1)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("ends a smooth jump at its row when rows on the way have other sizes", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({
+        kind,
+        measured: true,
+        rowSize: (i) => (i === 499 ? 52 : 40),
+      })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(500, { align: "start", behavior: "smooth" })
+        // The row before the target shows, and moves it.
+        for (const part of [0.99, 1]) {
+          list.glideTo(part)
+          await list.settle()
+        }
+        list.scrollEnd()
+        await list.settle()
+        expect(list.top(500), kind).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("ends a smooth jump at its row when the rows around it are far from their estimate", async () => {
+    for (const kind of KINDS) {
+      for (const [align, at] of [
+        ["start", 0],
+        ["center", 0.5],
+        ["end", 1],
+      ] as const) {
+        // Every correction brings more of the small rows.
+        const rowSize = (i: number) => (i < 600 ? 200 : 20 + (i % 3) * 4)
+        const list = createRenderedList({ kind, measured: true, size: 200, rowSize })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(700, { align, behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          // The scroll ends before its last rows are measured.
+          list.glideTo(1)
+          await list.settle(true)
+          await list.settle()
+          expect(list.top(700), `${kind} ${align}`).toBeCloseTo((400 - rowSize(700)) * at, 0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("stays at its end when the viewport grows before the new rows are measured", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({
+        kind,
+        measured: true,
+        rowSize: (i) => (i < 1000 ? 40 : 30),
+        anchor: "end",
+        everyRender: false,
+      })
+      try {
+        await list.settle()
+        // The content ends before the list expects it, and the browser moves the
+        // reader up to that end.
+        list.append(10)
+        await list.flush()
+        list.resize(600)
+        // Before the scroll event for that.
+        list.append()
+        await list.settle()
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("goes to its end when the reader scrolls down after the content below it grew", async () => {
+    for (const kind of KINDS) {
+      let last = 40
+      const list = createRenderedList({
+        kind,
+        rowSize: (i) => (i === 999 ? last : 40),
+        anchor: "end",
+        everyRender: false,
+      })
+      try {
+        await list.settle()
+        // Nothing tells the list.
+        last = 140
+        list.scrollBy(10)
+        await list.settle()
+        // On the page, the end is where the list expects it.
+        expect(list.belowEnd(), kind).toBeCloseTo(kind === "window" ? 90 : 0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("follows its end from the moment a smooth jump arrives", async () => {
+    for (const kind of KINDS) {
+      let last = 40
+      const list = createRenderedList({
+        kind,
+        measured: true,
+        rowSize: (i) => (i === 999 ? last : i > 900 ? 36 : 40),
+        anchor: "end",
+        everyRender: false,
+      })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(500, { align: "start" })
+        await list.settle(true)
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.scrollBy(1e6)
+        await list.settle()
+        // Before the `scrollend`, also when the last row grows.
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+        last = 70
+        list.measureRow(999)
+        await list.settle()
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("stays at its end when rows shorten the list for a moment at the end of a smooth jump", async () => {
+    let last = 40
+    const list = createRenderedList({
+      kind: "scaled",
+      measured: true,
+      rowSize: (i) => (i > 900 ? last : 40),
+      anchor: "end",
+      maxScrollSize: 20_000,
+    })
+    try {
+      await list.settle()
+      list.driver.scrollToIndex(500, { align: "start" })
+      await list.settle(true)
+      list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      // The last rows are smaller than before, so the browser stops here. The list
+      // is as long as it was once they are measured.
+      last = 36
+      list.glideTo(0.998)
+      await list.settle()
+      list.scrollEnd()
+      await list.settle()
+      expect(list.belowEnd()).toBeCloseTo(0)
+    } finally {
+      list.destroy()
     }
   })
 

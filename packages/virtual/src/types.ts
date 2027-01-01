@@ -27,6 +27,8 @@ export type NaosVirtualRowMeasurer = {
   unobserve(element: Element): void
   /** Notifies the measurer of a scroll event, or (`true`) a deferred programmatic scroll that just landed. */
   onScroll(programmatic?: boolean): void
+  /** Applies the corrections that waited for the scroll to end. */
+  onScrollEnd(): void
   /** Called right after the driver issued the programmatic scroll for `scrollToIndex`. */
   onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void
   destroy(): void

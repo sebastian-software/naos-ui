@@ -204,7 +204,9 @@ export function containerDriver(
     // A jump can have replaced it.
     if (destroyed || target === null || isHidden()) return
     const top = Math.min(maxScroll(!isRoot || target < Infinity), target)
-    scrollTo(top, pendingBehavior)
+    // Without a `scrollend`, WebKit's smooth jump may be in its last frame. It
+    // never fires one when it is stopped there.
+    if (Math.abs(top - getTop()) >= 1 || !isRunning(true)) scrollTo(top, pendingBehavior)
     lastScrollTop = getTop()
     measurer?.onScroll(true)
     // Rows too far away until now didn't show their spacing, and it can have
@@ -259,8 +261,6 @@ export function containerDriver(
     // tell scrolls there apart.
     getScrollOffset: () => (scrollOverride ?? getTop()) - containerOffset,
     setScrollOffset(px: number) {
-      // The scroll that brought the list to its end can still be unreported.
-      if (!pinnedToEnd) updatePinEnd(getTop())
       if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
       else {
         // The DOM's end, not the list's: the reader can be in content after it.
@@ -308,8 +308,9 @@ export function containerDriver(
   }
 
   function handleScrollEnd(): void {
-    ended()
+    if (!ended()) return
     updatePinEnd(getTop())
+    measurer?.onScrollEnd()
     lastScrollTop = getTop()
     if (refreshOffset()) syncRange(true)
     syncSpacing(start)
@@ -350,9 +351,7 @@ export function containerDriver(
       return syncSpacing()
     }
     // An unsized `overflow: auto` ancestor stops counting as the scroller
-    // once it grows with its rows (#341). A measurer keeps its `scrollend`
-    // listener on the first scroller; its fallback timer ends deferred
-    // corrections instead.
+    // once it grows with its rows (#341).
     const next = resolveScroller(container, target)
     if (next !== scroller) {
       listen(false)

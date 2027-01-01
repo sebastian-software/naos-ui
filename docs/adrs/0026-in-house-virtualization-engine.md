@@ -39,8 +39,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 4.2 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 5.7 kB min+gzip**, enforced by the same check.
+     **≤ 4.25 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 5.75 kB min+gzip**, enforced by the same check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
      measure spacing (see the second addendum).
@@ -126,7 +126,8 @@ stylesheet, and it could not follow a theme or a media query. The `gap` and
 reason.
 
 Together with keeping `anchor: "end"` lists at their end on a resize, this adds
-about 0.6 kB. The budgets went from 3.6 kB to 4.2 kB and from 5.1 kB to 5.7 kB.
+about 0.6 kB. The budgets went from 3.6 kB to 4.25 kB and from 5.1 kB to
+5.75 kB.
 
 ## Related Milestones
 

@@ -532,6 +532,37 @@ for (const kind of ["container", "window", "scaled"] as const) {
     expect(Math.abs(result.later)).toBeLessThanOrEqual(1)
   })
 
+  test(`a smooth jump that starts right after another scroll arrives (${kind})`, async ({
+    page,
+  }) => {
+    const maxScrollSize = kind === "scaled" ? 20_000 : undefined
+    for (const measured of [false, true]) {
+      for (const anchor of [undefined, "end"] as const) {
+        const handle = await driverList(page, kind, { anchor, maxScrollSize, measured })
+        await handle.evaluate(async (list, anchor) => {
+          const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+          list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
+          await wait(100)
+          list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
+          // The `scrollend` of the first scroll comes when this one runs already.
+          list.driver.scrollToIndex(anchor ? 2999 : 1500, {
+            align: anchor ?? "start",
+            behavior: "smooth",
+          })
+          await wait(100)
+          if (anchor) list.set([{ id: -1 }, ...list.items()])
+        }, anchor)
+        const missedBy = () =>
+          handle.evaluate(
+            (list, anchor) => Math.abs(anchor ? list.distanceToEnd() : list.rowTop(1500)),
+            anchor,
+          )
+        const name = `${measured ? "measured" : "fixed"}, ${anchor ? "end" : "row 1500"}`
+        await expect.poll(missedBy, name).toBeLessThanOrEqual(1)
+      }
+    }
+  })
+
   test(`rows are held again after a smooth jump that stopped without a scrollend (${kind})`, async ({
     page,
   }) => {

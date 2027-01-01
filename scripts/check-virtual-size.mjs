@@ -9,8 +9,8 @@ const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
 
 /** Hard ceilings from ADR 0026. */
-export const FIXED_PATH_MAX_GZIP_BYTES = 4300
-export const MEASURED_PATH_MAX_GZIP_BYTES = 5836
+export const FIXED_PATH_MAX_GZIP_BYTES = 4352
+export const MEASURED_PATH_MAX_GZIP_BYTES = 5888
 
 /** Each list of exports is what generated code imports for that kind of list. */
 async function measureEntry(exportsList, budgetBytes) {

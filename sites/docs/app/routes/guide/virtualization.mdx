@@ -58,9 +58,9 @@ measured for you, see [Spacing Between Rows](#spacing-between-rows).
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 4.2 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 4.25 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 5.7 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.75 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -233,9 +233,6 @@ export function MessageList() {
   jump causes another update.
 * Each list needs its own variable. An inline arrow such as
   `ref: (handle) => onReady(handle)` passes the handle on instead.
-* A smooth scroll across many rows of an `estimate` list can end next to its
-  row, because the rows in between are measured on the way. Jump without
-  `behavior: "smooth"` where it has to be exact.
 
 ### Move Focus To A Row
 
