@@ -19,6 +19,15 @@
   color: var(--naos-menu-item-active-fg, #0f3f35);
 }
 
+/* Forced colors replace both colors above, and the menu keeps the focus, so
+   nothing else shows which item the arrow keys are on (#662). */
+@media (forced-colors: active) {
+  :host([data-highlighted]) [part~="root"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 :host([data-disabled]) [part~="root"] {
   opacity: 0.55;
   cursor: not-allowed;

@@ -192,3 +192,31 @@ test("radio groups reconcile authored and programmatic checked state", async ({ 
   await item("four").click()
   expect(await menu.evaluate((el) => (el as HTMLElement & { changes: number }).changes)).toBe(0)
 })
+
+for (const tag of ["naos-menu", "naos-context-menu"]) {
+  test(`${tag} outlines the highlighted item in forced colors (#662)`, async ({ page }) => {
+    await page.goto("/")
+    await page.emulateMedia({ forcedColors: "active" })
+    await page.evaluate((name) => {
+      const menu = document.createElement(name)
+      menu.id = "forced-menu"
+      menu.innerHTML = `<naos-menu-item value="one">One</naos-menu-item><naos-menu-item value="two">Two</naos-menu-item>`
+      document.body.append(menu)
+    }, tag)
+    const menu = page.locator("#forced-menu")
+    await menu.locator("[part~='trigger']").click({
+      button: tag === "naos-menu" ? "left" : "right",
+    })
+    await page.keyboard.press("ArrowDown")
+    await expect(menu.locator("naos-menu-item").first()).toHaveAttribute("data-highlighted")
+    const outlines = await menu
+      .locator("naos-menu-item")
+      .evaluateAll((items) =>
+        items.map(
+          (item) =>
+            getComputedStyle(item.shadowRoot!.querySelector("[part~='root']")!).outlineStyle,
+        ),
+      )
+    expect(outlines).toEqual(["solid", "none"])
+  })
+}
