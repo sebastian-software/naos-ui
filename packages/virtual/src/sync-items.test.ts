@@ -747,7 +747,35 @@ describe("keeping the reader's place", () => {
     })
   }
 
-  it("doesn't stop a smooth jump while the one before it still moves the list", async () => {
+  it("holds the rows of a reader who turned around before a smooth jump came closer", async () => {
+    for (const kind of ["self", "window", "scaled"] as const) {
+      const view = setup(kind)
+      view.set(range(0, 1000))
+      await settle()
+      view.scrollTo(8000)
+      view.driver.scrollToIndex(900, { align: "start", behavior: "smooth" })
+      view.scrollTo(7990)
+      view.scrollTo(7970)
+      view.scrolls.length = 0
+      view.set(range(-1, 1000))
+      await settle()
+      expect(view.scrolls, kind).toHaveLength(1)
+      // The jump before this one doesn't count any more.
+      const { pos } = view.state
+      view.driver.scrollToIndex(10, { align: "start", behavior: "smooth" })
+      view.scrollTo(pos + 10)
+      view.scrollTo(pos + 30)
+      view.scrolls.length = 0
+      view.set(range(-2, 1000))
+      await settle()
+      expect(view.scrolls, kind).toHaveLength(1)
+    }
+  })
+
+  it.each([
+    ["away from its row", 100, [9500, 10_000, 7000], 7100],
+    ["past its row", 250, [9500, 11_000, 10_500], 10_600],
+  ])("lets the jump before a smooth jump go on %s", async (_, row, steps, back) => {
     for (const kind of ["self", "window", "scaled"] as const) {
       const view = setup(kind)
       let rows = range(0, 1000)
@@ -763,16 +791,16 @@ describe("keeping the reader's place", () => {
       }
       jump(900)
       view.scrollTo(8000)
-      jump(100)
+      jump(row)
       view.scrolls.length = 0
       // Firefox slows down first, and WebKit reports the end of the first jump late.
-      await moveTo(9500)
+      await moveTo(steps[0]!)
       view.dispatch("scrollend")
-      await moveTo(10_000)
-      await moveTo(7000)
+      await moveTo(steps[1]!)
+      await moveTo(steps[2]!)
       expect(view.scrolls, kind).toEqual([])
       // From here on, going back is the user again.
-      await moveTo(7100)
+      await moveTo(back)
       expect(view.scrolls, kind).toHaveLength(1)
     }
   })
@@ -799,7 +827,7 @@ describe("keeping the reader's place", () => {
     expect(view.scrolls).toHaveLength(2)
   })
 
-  it("finishes a smooth jump at once when the list starts or stops being scaled", async () => {
+  it("turns a smooth jump to its row when the list starts or stops being scaled", async () => {
     for (const [before, after] of [
       [400, 5000],
       [5000, 400],
@@ -808,8 +836,16 @@ describe("keeping the reader's place", () => {
       view.set(range(0, before))
       await settle()
       view.driver.scrollToIndex(300, { align: "start", behavior: "smooth" })
-      view.scrollTo(view.scrolls[0]!.top! / 2)
+      const first = view.scrolls[0]!.top!
+      view.scrollTo(first / 2)
       view.set(range(0, after))
+      await settle()
+      expect(view.scrolls).toHaveLength(2)
+      const { top, behavior } = view.scrolls[1]!
+      expect(behavior).toBe("smooth")
+      expect(Math.abs(top! - first)).toBeGreaterThan(1000)
+      view.scrollTo((first / 2 + top!) / 2)
+      view.scrollTo(top!)
       await settle()
       expect(Math.abs(view.screenTop(300))).toBeLessThanOrEqual(0.5)
     }

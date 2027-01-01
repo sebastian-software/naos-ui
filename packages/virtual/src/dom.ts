@@ -198,7 +198,7 @@ export function syncSpacer(
     spacer.setAttribute("data-naos-virtual-spacer", "")
   }
 
-  const px = `${size > 0 ? size : 0}px`
+  const px = `${Math.max(0, size)}px`
   if (spacer.tagName === "TR") {
     const cell = spacer.firstElementChild as HTMLElement | null
     if (cell) cell.style.height = px

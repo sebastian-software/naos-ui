@@ -39,7 +39,8 @@ const missedBy = (
     from: number
     /** Starts to go there, and is replaced after some milliseconds. */
     via?: readonly [index: number, ms: number]
-    to: number
+    /** `"ahead"` is a row just after the ones that show by then. */
+    to: number | "ahead"
     align: Align
     /** Adds rows this many milliseconds after the last jump started. */
     addRows?: number
@@ -47,7 +48,7 @@ const missedBy = (
     busy?: number
   },
 ): Promise<number> =>
-  list.evaluate(async (list, { from, via, to, align, addRows, busy = 0 }) => {
+  list.evaluate(async (list, { from, via, align, addRows, busy = 0, ...jump }) => {
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     list.driver.scrollToIndex(from, { align: "start", behavior: "instant" })
     await list.settle(6)
@@ -62,6 +63,7 @@ const missedBy = (
       list.driver.scrollToIndex(via[0], { align: "start", behavior: "smooth" })
       await wait(via[1])
     }
+    const to = jump.to === "ahead" ? list.firstIndex() + 12 : jump.to
     list.driver.scrollToIndex(to, { align, behavior: "smooth" })
     if (addRows) {
       await wait(addRows)
@@ -103,6 +105,8 @@ for (const [name, options] of Object.entries(LISTS)) {
         for (const jump of [
           { from: 0, via: [90_000, ms], to: 31_000, align: "start" },
           { from: 99_000, via: [10, ms], to: 99_999, align: "end" },
+          // Firefox is too fast to stop there, and turns around.
+          { from: 0, via: [90_000, ms], to: "ahead", align: "start" },
         ] as const) {
           expect(await missedBy(list, jump), JSON.stringify(jump)).toBe(0)
         }
@@ -174,3 +178,138 @@ for (const kind of ["container", "window", "scaled"] as const) {
     }
   })
 }
+
+test("a smooth jump ends at its row when the list starts or stops being scaled", async ({
+  page,
+}) => {
+  for (const measured of [false, true]) {
+    for (const [before, after] of [
+      [1000, 2000],
+      [2000, 1000],
+    ] as const) {
+      const list = await driverList(page, {
+        kind: "scaled",
+        maxScrollSize: 60_000,
+        measured,
+        count: before,
+      })
+      const missed = await list.evaluate(async (list, after) => {
+        list.driver.scrollToIndex(800, { align: "start", behavior: "smooth" })
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        list.set(Array.from({ length: after }, (_, id) => ({ id })))
+        await list.settle(15)
+        return Math.round(list.gaps(800)[0]) + 0
+      }, after)
+      expect(missed, `${before} to ${after}, measured: ${measured}`).toBe(0)
+    }
+  }
+})
+
+/** As in Safari before 26.2. */
+const withoutScrollEnd = (page: Page): Promise<unknown> =>
+  page.addInitScript(() => {
+    window.addEventListener("scrollend", (event) => event.stopImmediatePropagation(), true)
+    for (const owner of [window, Document.prototype, HTMLElement.prototype, Element.prototype]) {
+      Reflect.deleteProperty(owner, "onscrollend")
+    }
+  })
+
+test("a reader who turns around before a smooth jump moved isn't taken to its row", async ({
+  page,
+}) => {
+  // Scaling starts with the new rows.
+  const list = await driverList(page, { kind: "scaled", maxScrollSize: 60_000 })
+  const { before, after } = await list.evaluate(async (list) => {
+    const { box, driver } = list
+    driver.scrollToIndex(400, { align: "start", behavior: "instant" })
+    await list.settle()
+    driver.scrollToIndex(800, { align: "start", behavior: "smooth" })
+    box.scrollTo({ top: 15_000, behavior: "smooth" })
+    while (box.scrollTop > 15_800) await new Promise(requestAnimationFrame)
+    const before = list.firstIndex()
+    list.set(Array.from({ length: 2000 }, (_, id) => ({ id })))
+    await list.settle(15)
+    return { before, after: list.firstIndex() }
+  })
+  // The browser may still go on to where the reader wanted to go, row 375.
+  expect(after).toBeLessThanOrEqual(before + 1)
+  expect(after).toBeGreaterThanOrEqual(374)
+})
+
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`rows stay when a reader turned around in a smooth jump, without scrollend (${kind})`, async ({
+    page,
+  }) => {
+    await withoutScrollEnd(page)
+    const maxScrollSize = kind === "scaled" ? 20_000 : undefined
+    for (const measured of [false, true]) {
+      const list = await driverList(page, { kind, maxScrollSize, measured })
+      const moved = await list.evaluate(async (list) => {
+        const { box, driver } = list
+        driver.scrollToIndex(400, { align: "start", behavior: "instant" })
+        await list.settle()
+        driver.scrollToIndex(800, { align: "start", behavior: "smooth" })
+        for (let i = 0; i < 2; i += 1) {
+          box.scrollTo({ top: box.scrollTop - 60, behavior: "instant" })
+          await new Promise(requestAnimationFrame)
+          await new Promise(requestAnimationFrame)
+        }
+        const { id } = list.items()[list.firstIndex() + 2]!
+        const [before] = list.gaps(id)
+        list.set([{ id: -1 }, ...list.items()])
+        await list.settle()
+        return Math.round(list.gaps(id)[0] - before) + 0
+      })
+      expect(moved, measured ? "measured" : "fixed").toBe(0)
+    }
+  })
+}
+
+test("the rows follow a reader who interrupted a smooth jump, without scrollend", async ({
+  page,
+}) => {
+  await withoutScrollEnd(page)
+  for (const measured of [false, true]) {
+    const list = await driverList(page, {
+      kind: "scaled",
+      maxScrollSize: 20_000,
+      count: 100_000,
+      measured,
+    })
+    const moved = await list.evaluate(async (list) => {
+      const { box, driver } = list
+      driver.scrollToIndex(90_000, { align: "start", behavior: "smooth" })
+      while (box.scrollTop < 3000) await new Promise(requestAnimationFrame)
+      box.scrollTo({ top: box.scrollTop - 700, behavior: "instant" })
+      await list.settle(5)
+      const { id } = list.items()[list.firstIndex() + 4]!
+      const [before] = list.gaps(id)
+      box.scrollTo({ top: box.scrollTop + 80, behavior: "instant" })
+      await list.settle()
+      return Math.round(before - list.gaps(id)[0])
+    })
+    expect(moved, measured ? "measured" : "fixed").toBe(80)
+  }
+})
+
+test("a reader who stops a smooth jump close to its end stays there", async ({ page }) => {
+  const list = await driverList(page, { kind: "scaled", maxScrollSize: 20_000, count: 1_000_000 })
+  const { target, rows } = await list.evaluate(async (list) => {
+    const { box, driver } = list
+    driver.scrollToIndex(800_000, { align: "start", behavior: "instant" })
+    const target = box.scrollTop
+    driver.scrollToIndex(0, { align: "start", behavior: "instant" })
+    await list.settle()
+    driver.scrollToIndex(800_000, { align: "start", behavior: "smooth" })
+    while (box.scrollTop < 14_000) await new Promise(requestAnimationFrame)
+    const rows: number[] = []
+    // The rows are 125 rows away from the target here.
+    box.scrollTo({ top: 15_198, behavior: "instant" })
+    box.addEventListener("scroll", () => rows.push(driver.start), { once: true })
+    await list.settle(15)
+    rows.push(driver.start)
+    return { target, rows }
+  })
+  expect(target).toBeCloseTo(15_200, 0)
+  expect(rows).toEqual([rows[0], rows[0]])
+})

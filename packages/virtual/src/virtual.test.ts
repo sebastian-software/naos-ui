@@ -5877,9 +5877,9 @@ describe("spacing between rows and the pinned end", () => {
       await list.settle()
       list.driver.scrollToIndex(300, { align: "start", behavior: "instant" })
       // The reader goes on right away, close to where the first jump went.
-      list.scrollBy(300 * 40 + 2)
+      list.scrollBy(300 * 40 + 1)
       await list.settle(true)
-      expect(list.position()).toBe(600 * 40 + 2)
+      expect(list.position()).toBe(600 * 40 + 1)
     } finally {
       list.destroy()
     }
@@ -5912,7 +5912,6 @@ describe("spacing between rows and the pinned end", () => {
   })
 
   it("lets go of a smooth jump that the reader stopped, without a scrollend", async () => {
-    vi.useFakeTimers()
     for (const measured of [false, true]) {
       const list = createRenderedList({
         kind: "scaled",
@@ -5931,10 +5930,7 @@ describe("spacing between rows and the pinned end", () => {
         await list.settle()
         const row = list.firstRow() + 2
         const top = list.top(row)
-        vi.advanceTimersByTime(2000)
-        await list.settle()
-        expect(list.top(row), "nothing moves").toBeCloseTo(top)
-        // Rows follow the reader again, also in the direction of the jump.
+        // Rows follow the reader right away, also in the direction of the jump.
         for (let i = 0; i < 3; i += 1) {
           list.scrollBy(20)
           await list.settle()
@@ -5944,7 +5940,6 @@ describe("spacing between rows and the pinned end", () => {
         list.destroy()
       }
     }
-    vi.useRealTimers()
   })
 
   it("stays at its end when the viewport grows before the new rows are measured", async () => {
