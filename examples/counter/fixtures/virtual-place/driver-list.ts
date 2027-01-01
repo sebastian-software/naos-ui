@@ -85,7 +85,7 @@ export function mountDriverList(
           element.className = "row"
           element.dataset.id = String(id)
           element.style.height = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
-          if (inTable) element.insertCell().textContent = String(id)
+          if (inTable) (element as HTMLTableRowElement).insertCell().textContent = String(id)
           else element.textContent = String(id)
           elements.set(id, element)
         }
