@@ -128,16 +128,18 @@ describe("naos-toast and naos-toast-root", () => {
     const region = await mount("naos-toast-root")
     const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
     const toast = await mount("naos-toast", { props: { duration: 30 } })
-    const add = (count: number) => {
+    // Browsers ignore a click on a button whose click is still running.
+    const other = await mount("naos-toast", { props: { duration: 30 } })
+    const add = (from: typeof toast, count: number) => {
       for (let index = 0; index < count; index += 1)
-        toast.queryPart<HTMLButtonElement>("trigger")!.click()
+        from.queryPart<HTMLButtonElement>("trigger")!.click()
     }
     let shown = 0
     region.element.addEventListener("naos-status-change", (event) => {
       const { status } = (event as CustomEvent<{ status: string }>).detail
-      if (status === "visible" && ++shown === 5) add(4)
+      if (status === "visible" && ++shown === 5) add(other, 4)
     })
-    add(5)
+    add(toast, 5)
     const ids = [...new Set(statuses.details.map(({ id }) => id))]
     expect(ids).toHaveLength(9)
     await vi.waitFor(() => expect(region.queryPart("close")).toBeNull())
