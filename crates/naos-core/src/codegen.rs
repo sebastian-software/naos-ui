@@ -27,8 +27,9 @@ use crate::model::{
     EventDefinition, KeyedSelectorDefinition, PackageContext, PropDefinition, PropKind,
     TemplateAttribute, TemplateChild, TemplateElement, TemplateEventHandler, TemplateList,
     TemplateListKey, TemplateListKind, TemplateListMotion, TemplateListVirtual,
-    TemplateListVirtualAnchor, TemplateListVirtualLayout, TemplateListVirtualNumber,
-    TemplateListVirtualScaled, TemplateListVirtualScroller, TransformResult,
+    TemplateListVirtualAnchor, TemplateListVirtualAxis, TemplateListVirtualLayout,
+    TemplateListVirtualNumber, TemplateListVirtualScaled, TemplateListVirtualScroller,
+    TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -2234,6 +2235,21 @@ impl<'a> CodeGenerator<'a> {
         {
             kernel_helpers.push("checkVirtualNumbers as __naosCheckVirtualNumbers");
         }
+        if self.mode != CompileMode::Production
+            && self
+                .virtual_lists
+                .iter()
+                .any(VirtualListSpec::is_horizontal)
+        {
+            kernel_helpers.push("checkHorizontalList as __naosCheckHorizontalList");
+        }
+        if self
+            .virtual_lists
+            .iter()
+            .any(|spec| spec.is_horizontal() && spec.config.r#ref.is_some())
+        {
+            kernel_helpers.push("horizontalScrollOffset as __naosHorizontalScrollOffset");
+        }
         if self.uses_duplicate_key_warning {
             kernel_helpers.push("warnDuplicateKey as __naosWarnDuplicateKey");
         }
@@ -2296,25 +2312,22 @@ impl<'a> CodeGenerator<'a> {
         if !self.virtual_lists.is_empty() {
             let mut virtual_imports = Vec::new();
             let uses_container = self.virtual_lists.iter().any(|spec| {
-                spec.config.scaled.is_none()
-                    && matches!(
-                        spec.config.scroller,
-                        TemplateListVirtualScroller::Parent
-                            | TemplateListVirtualScroller::SelfContainer
-                    )
+                !spec.uses_scaled_driver()
+                    && spec.config.scroller != TemplateListVirtualScroller::Window
             });
-            let uses_scaled_container = self.virtual_lists.iter().any(|spec| {
-                spec.config.scaled.is_some()
-                    && matches!(
-                        spec.config.scroller,
-                        TemplateListVirtualScroller::Parent
-                            | TemplateListVirtualScroller::SelfContainer
-                    )
-            });
+            let uses_scaled_container = self
+                .virtual_lists
+                .iter()
+                .any(VirtualListSpec::uses_scaled_driver);
             let uses_window = self
                 .virtual_lists
                 .iter()
                 .any(|spec| spec.config.scroller == TemplateListVirtualScroller::Window);
+            let uses_horizontal = self
+                .virtual_lists
+                .iter()
+                .any(VirtualListSpec::is_horizontal);
+            let uses_vertical = self.virtual_lists.iter().any(|spec| !spec.is_horizontal());
             let uses_fixed = self
                 .virtual_lists
                 .iter()
@@ -2338,7 +2351,12 @@ impl<'a> CodeGenerator<'a> {
                 virtual_imports.push("scaledContainerDriver as __naosVirtualScaledContainerDriver");
             }
             virtual_imports.push("syncItems as __naosVirtualSyncItems");
-            virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
+            if uses_horizontal {
+                virtual_imports.push("syncHorizontalSpacer as __naosVirtualSyncHorizontalSpacer");
+            }
+            if uses_vertical {
+                virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
+            }
             virtual_imports.push("watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut");
             if uses_window {
                 virtual_imports.push("windowDriver as __naosVirtualWindowDriver");
@@ -2678,7 +2696,12 @@ impl<'a> CodeGenerator<'a> {
                 TemplateListVirtualAnchor::Start => "",
                 TemplateListVirtualAnchor::End => " anchor: \"end\",",
             };
-            let driver_fn = if spec.config.scaled.is_some() {
+            let axis_part = if spec.is_horizontal() {
+                " axis: \"horizontal\","
+            } else {
+                ""
+            };
+            let driver_fn = if spec.uses_scaled_driver() {
                 "__naosVirtualScaledContainerDriver"
             } else {
                 "__naosVirtualContainerDriver"
@@ -2699,15 +2722,8 @@ impl<'a> CodeGenerator<'a> {
                 .map_err(format_error)?;
                 let check =
                     format!("__naosCheckVirtualNumbers(this.localName, this.#{field}Numbers);");
-                match self.mode {
-                    CompileMode::Production => {}
-                    CompileMode::Development => {
-                        writeln!(code, "      {check}").map_err(format_error)?;
-                    }
-                    CompileMode::Auto => {
-                        writeln!(code, "      if (import.meta.env?.DEV ?? true) {check}")
-                            .map_err(format_error)?;
-                    }
+                if let Some(check) = development_line(self.mode, &check) {
+                    writeln!(code, "      {check}").map_err(format_error)?;
                 }
             }
             writeln!(code, "      this.#{field}Virtual?.destroy();").map_err(format_error)?;
@@ -2722,14 +2738,14 @@ impl<'a> CodeGenerator<'a> {
                 TemplateListVirtualScroller::Parent => {
                     writeln!(
                         code,
-                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{axis_part}{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
                 TemplateListVirtualScroller::SelfContainer => {
                     writeln!(
                         code,
-                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{axis_part}{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
@@ -4921,8 +4937,15 @@ impl<'a> CodeGenerator<'a> {
                 &renderer.template,
                 renderer.span,
             )?;
+            let is_horizontal = spec.is_horizontal();
             self.virtual_lists.push(spec);
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
+            // The jump helpers read `scrollTop` unless they get another function.
+            let jump_offset = if is_horizontal {
+                ", __naosHorizontalScrollOffset"
+            } else {
+                ""
+            };
             let mut virtual_update_lines = Vec::new();
             let driver_variable = format!("{field}Driver");
             let focused_node_variable = format!("{field}FocusedNode");
@@ -4946,7 +4969,7 @@ impl<'a> CodeGenerator<'a> {
                 // Like a state write, a jump waits for the next update: by then
                 // the list has the rows written before the call.
                 let handle = format!(
-                    "{{ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], {vlist_bit}, this.#{field}Virtual, this.#{field}Jump = [index, options]) }}"
+                    "{{ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], {vlist_bit}, this.#{field}Virtual, this.#{field}Jump = [index, options]{jump_offset}) }}"
                 );
                 self.emit_ref_binding(
                     &handle,
@@ -5109,7 +5132,12 @@ impl<'a> CodeGenerator<'a> {
                 "      const {prev_spacer_variable} = this.#{field}Spacers[{spacer_index_variable}];"
             ));
             virtual_update_lines.push(format!(
-                "      const {spacer_variable} = __naosVirtualSyncSpacer(this.#{field}, {prev_spacer_variable}, {segment_variable}.size);"
+                "      const {spacer_variable} = {}(this.#{field}, {prev_spacer_variable}, {segment_variable}.size);",
+                if is_horizontal {
+                    "__naosVirtualSyncHorizontalSpacer"
+                } else {
+                    "__naosVirtualSyncSpacer"
+                }
             ));
             virtual_update_lines.push(format!(
                 "      this.#{field}Spacers[{spacer_index_variable}] = {spacer_variable};"
@@ -5296,7 +5324,7 @@ impl<'a> CodeGenerator<'a> {
                 virtual_update_lines
                     .push(format!("    const {{ start, end }} = {driver_variable};"));
                 virtual_update_lines.push(format!(
-                    "    if (!__naosRunListJump(this[__naosKernel], {vlist_bit}, this.#{field}, {driver_variable}, {jump}, {items_variable}.length)) {{ this.#{field}Jump ??= {jump}; {jump} = undefined; }}"
+                    "    if (!__naosRunListJump(this[__naosKernel], {vlist_bit}, this.#{field}, {driver_variable}, {jump}, {items_variable}.length{jump_offset})) {{ this.#{field}Jump ??= {jump}; {jump} = undefined; }}"
                 ));
                 virtual_update_lines.push(format!(
                     "    if (({next_records_variable}.size === 0 || start !== {driver_variable}.start || end !== {driver_variable}.end) && ++{jump}Pass < 5) continue;"
@@ -5304,6 +5332,18 @@ impl<'a> CodeGenerator<'a> {
                 virtual_update_lines.push("  }".to_owned());
             }
 
+            if is_horizontal {
+                let size = match &virtual_config.layout {
+                    TemplateListVirtualLayout::Fixed(size) => format!(", {}", size.source()),
+                    TemplateListVirtualLayout::Measured(_) => String::new(),
+                };
+                virtual_update_lines.extend(development_line(
+                    self.mode,
+                    &format!(
+                        "__naosCheckHorizontalList(this.localName, this.#{field}, {driver_variable}.scroller{size});"
+                    ),
+                ).map(|line| format!("  {line}")));
+            }
             virtual_update_lines.push(format!(
                 "  if ({focused_key_variable} !== undefined && {focused_next_index_variable} !== -1 && ({focused_next_index_variable} < {driver_variable}.start || {focused_next_index_variable} >= {driver_variable}.end)) {{"
             ));
@@ -8526,6 +8566,16 @@ enum ListMountTarget<'a> {
     TemplateSpanHole,
 }
 
+/// `statement` for development builds only: nothing in production output, and
+/// behind the bundler's flag in output that serves both.
+fn development_line(mode: CompileMode, statement: &str) -> Option<String> {
+    match mode {
+        CompileMode::Production => None,
+        CompileMode::Development => Some(statement.to_owned()),
+        CompileMode::Auto => Some(format!("if (import.meta.env?.DEV ?? true) {statement}")),
+    }
+}
+
 struct VirtualListSpec {
     field: String,
     /// The authored options. The ones the compiler doesn't know are read from
@@ -8564,6 +8614,15 @@ impl VirtualListSpec {
             config,
             numbers,
         }
+    }
+
+    fn is_horizontal(&self) -> bool {
+        self.config.axis == TemplateListVirtualAxis::Horizontal
+    }
+
+    /// The driver for scaled lists is also the only horizontal one.
+    fn uses_scaled_driver(&self) -> bool {
+        self.config.scaled.is_some() || self.is_horizontal()
     }
 
     /// Name of the module-level function that returns the numbers.
@@ -8682,6 +8741,15 @@ fn resolve_virtual_aria_mode(
             Some("grid" | "table" | "treegrid" | "rowgroup")
         );
 
+    if is_table_body_or_grid && config.axis == TemplateListVirtualAxis::Horizontal {
+        return Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "<For> `virtual.axis: \"horizontal\"` can't be used in a table or grid, because its rows can't be laid out side by side. Use it in a list such as `<ul>` or `role=\"listbox\"`.",
+            DIAGNOSTIC_HINT_LISTS,
+            span,
+        ));
+    }
+
     if is_table_body_or_grid {
         let table_ancestor = ancestors
             .iter()
@@ -8765,14 +8833,14 @@ fn static_string_attribute(element: &TemplateElement, name: &str) -> Option<Stri
 
 /// The role of an element with a static `role` attribute. The other tokens are
 /// fallbacks for browsers that don't know the first one.
-fn static_role(element: &TemplateElement) -> Option<String> {
+pub(crate) fn static_role(element: &TemplateElement) -> Option<String> {
     static_string_attribute(element, "role")?
         .split_ascii_whitespace()
         .next()
         .map(str::to_ascii_lowercase)
 }
 
-fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
+pub(crate) fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
     element.attributes.iter().any(|attribute| {
         matches!(
             attribute,
@@ -10781,7 +10849,7 @@ fn form_method_is_implicit(element: &TemplateElement) -> bool {
         })
 }
 
-fn has_spread_attribute(element: &TemplateElement) -> bool {
+pub(crate) fn has_spread_attribute(element: &TemplateElement) -> bool {
     element
         .attributes
         .iter()

@@ -82,26 +82,22 @@ export type VirtualRange = {
   readonly count: number
 }
 
-/**
- * Windowing options for `<For virtual={…}>`. `virtual` alone uses the defaults.
- *
- * The numbers are read once, so they must be literals, module-level constants
- * or imports, or `+`, `-`, `*` and `/` between them. Props and state don't work.
- */
-export type VirtualOptions = {
-  /** Fixed block size per row in pixels (selects `fixedLayout`). */
+type SharedVirtualOptions = {
+  /**
+   * Fixed size per row in pixels: its height, or its width with
+   * `axis: "horizontal"` (selects `fixedLayout`).
+   */
   size?: number
-  /** Estimated block size per row in pixels (selects `measuredLayout`). */
+  /** Estimated size per row in pixels, for rows of different sizes (selects `measuredLayout`). */
   estimate?: number
   /** Trailing overscan count in rows. */
   overscan?: number
-  /** Scrollport resolution mode. Defaults to `"parent"`. */
-  scroller?: "self" | "parent" | "window"
   /** Pin scrolling to `"start"` (default) or `"end"` (chat / streaming feeds). */
   anchor?: "start" | "end"
-  /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
-  headerRows?: number
-  /** Opt-in scaled scrolling for lists exceeding browser height limits (> 10M px). */
+  /**
+   * Opt-in scaled scrolling for lists exceeding browser height limits (> 10M px).
+   * Horizontal lists always scale, so they need it only to change `maxSize`.
+   */
   scaled?: boolean | { maxSize?: number }
   /** Invoked after a flush whenever `(start, end, count)` changes. */
   onRangeChange?: (range: VirtualRange) => void
@@ -112,6 +108,36 @@ export type VirtualOptions = {
    */
   ref?: VirtualListHandle | null | undefined | ((list: VirtualListHandle) => void)
 }
+
+type VerticalOptions = {
+  /** Defaults to `"vertical"`. `"horizontal"` puts the rows side by side. */
+  axis?: "vertical"
+  /** Scrollport resolution mode. Defaults to `"parent"`. */
+  scroller?: "self" | "parent" | "window"
+  /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
+  headerRows?: number
+}
+
+type HorizontalOptions = {
+  /**
+   * Rows side by side in a list that scrolls sideways. Your CSS lays them out in
+   * one line, for example with `display: flex` on the list and `flex: none` on
+   * the rows. Not for tables and grids.
+   */
+  axis: "horizontal"
+  /** Scrollport resolution mode. Defaults to `"parent"`. The page can't be it. */
+  scroller?: "self" | "parent"
+  /** Only for tables and grids, which are vertical. */
+  headerRows?: never
+}
+
+/**
+ * Windowing options for `<For virtual={…}>`. `virtual` alone uses the defaults.
+ *
+ * The numbers are read once, so they must be literals, module-level constants
+ * or imports, or `+`, `-`, `*` and `/` between them. Props and state don't work.
+ */
+export type VirtualOptions = SharedVirtualOptions & (VerticalOptions | HorizontalOptions)
 
 /** Handle of a virtual list, received through the `ref` of {@link VirtualOptions}. */
 export type VirtualListHandle = {

@@ -11,6 +11,11 @@ As shipped, slice 4.1 differs from this text: `containerDriver()` has no `axis`
 option and stays vertical. Horizontal lists use `scaledContainerDriver()` with
 `axis: "horizontal"`. The separate `horizontalContainerDriver()` is gone, and
 `resolveHorizontalScroller()` is no longer exported.
+
+This text left horizontal lists to code that uses the driver by hand. Since then,
+`<For virtual={{ size, axis: "horizontal" }}>` compiles to it. It accepts
+`scroller: "parent"` and `"self"`, always scales, and rejects tables, grids and
+`scroller: "window"`.
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessors: [RFC 0011: List Virtualization](0011-list-virtualization.md), [RFC 0012: Data-Backed Collections and Async Paging](0012-data-backed-collections-and-async-paging.md)

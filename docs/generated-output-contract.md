@@ -86,7 +86,9 @@ The following generated behavior is user-facing in 2.x. The
   separated in normal flow by `aria-hidden="true"`
   spacer elements, and emit logical `aria-setsize`/`aria-posinset` (for list
   containers) or `aria-rowcount`/`aria-rowindex` (for table/grid containers)
-  unless explicitly authored;
+  unless explicitly authored. With `axis: "horizontal"`, a listbox, menu or tree
+  around the list also gets `aria-orientation="horizontal"`, unless the element
+  has a spread;
 - `virtual={{ ref }}` receives a `VirtualListHandle` with `scrollToIndex()`. A
   call takes effect in the element's next update, after the rows written before
   it are rendered. A call from `onConnected()` takes effect before the first

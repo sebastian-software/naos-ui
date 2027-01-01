@@ -204,9 +204,9 @@ impl TemplateListVirtualNumber {
 /// Layout strategy for a virtualized `<For>` list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TemplateListVirtualLayout {
-    /// Fixed uniform block size per item in pixels.
+    /// Fixed uniform size per item in pixels, along the scroll axis.
     Fixed(TemplateListVirtualNumber),
-    /// Dynamically measured block sizes with an initial pixel estimate.
+    /// Dynamically measured sizes with an initial pixel estimate.
     Measured(TemplateListVirtualNumber),
 }
 
@@ -219,6 +219,15 @@ pub enum TemplateListVirtualScroller {
     SelfContainer,
     /// Document viewport (`windowDriver`).
     Window,
+}
+
+/// Direction a virtualized `<For>` list lays out its rows and scrolls in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualAxis {
+    /// Rows below each other (default).
+    Vertical,
+    /// Items side by side (`scaledContainerDriver` with `axis: "horizontal"`).
+    Horizontal,
 }
 
 /// Scroll anchor edge for a virtualized `<For>` list.
@@ -246,6 +255,8 @@ pub struct TemplateListVirtual {
     pub layout: TemplateListVirtualLayout,
     /// Optional trailing overscan count in rows.
     pub overscan: Option<TemplateListVirtualNumber>,
+    /// Direction the list scrolls in.
+    pub axis: TemplateListVirtualAxis,
     /// Scrollport resolution mode.
     pub scroller: TemplateListVirtualScroller,
     /// Scroll anchor edge (`start` or `end`).

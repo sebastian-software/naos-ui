@@ -1718,9 +1718,8 @@ describe("windowDriver", () => {
 })
 
 describe("horizontal scaledContainerDriver & DOM helpers", () => {
-  it("tracks scrollLeft, clientWidth, overflowX scroller resolution, and inline spacers", () => {
+  it("tracks scrollLeft, clientWidth and overflowX scroller resolution", () => {
     const prevGetComputedStyle = globalThis.getComputedStyle
-    const prevDocument = globalThis.document
     const scroller = createFakeElement("div", { clientWidth: 400 })
     const container = createFakeElement("div", { parentNode: scroller })
     container.getBoundingClientRect = () => ({ top: 0, left: -scroller.scrollLeft }) as DOMRect
@@ -1729,9 +1728,6 @@ describe("horizontal scaledContainerDriver & DOM helpers", () => {
       if ((el as unknown) === scroller) return { overflowX: "auto", overflowY: "hidden" }
       return { overflowX: "visible", overflowY: "visible" }
     }) as typeof getComputedStyle
-    globalThis.document = {
-      createElement: (tag: string) => createFakeElement(tag),
-    } as unknown as Document
 
     try {
       expect(resolveHorizontalScroller(container as unknown as HTMLElement, "parent")).toBe(
@@ -1766,15 +1762,34 @@ describe("horizontal scaledContainerDriver & DOM helpers", () => {
       expect(driver.start).toBeLessThanOrEqual(120)
       expect(driver.end).toBeGreaterThan(120)
 
-      const spacer = syncHorizontalSpacer(container as unknown as Element, undefined, 480)
-      expect(spacer.style.inlineSize).toBe("480px")
-      expect(spacer.style.flexShrink).toBe("0")
-      expect(spacer.getAttribute("aria-hidden")).toBe("true")
-
       driver.destroy()
     } finally {
       globalThis.getComputedStyle = prevGetComputedStyle
-      globalThis.document = prevDocument
+    }
+  })
+
+  it("creates inline spacers that fit any one-line layout", () => {
+    vi.stubGlobal("document", { createElement: (tag: string) => createFakeElement(tag) })
+    try {
+      for (const [tag, spacerTag] of [
+        ["ul", "LI"],
+        ["ol", "LI"],
+        ["menu", "LI"],
+        ["div", "DIV"],
+      ] as const) {
+        const container = {
+          matches: (selector: string) => selector.split(",").includes(tag),
+        } as Element
+        const spacer = syncHorizontalSpacer(container, undefined, 480)
+        expect(spacer.tagName).toBe(spacerTag)
+        expect(spacer.getAttribute("role")).toBe(spacerTag === "LI" ? "presentation" : null)
+        expect(spacer.getAttribute("aria-hidden")).toBe("true")
+        expect(spacer.style.inlineSize).toBe("480px")
+        expect(syncHorizontalSpacer(container, spacer, -1)).toBe(spacer)
+        expect(spacer.style.inlineSize).toBe("0px")
+      }
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 })

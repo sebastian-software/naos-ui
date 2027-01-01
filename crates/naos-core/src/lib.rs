@@ -6023,11 +6023,19 @@ export function OrderRows() {
     /// Compiles a virtual list in `container`, a JSX element with a `$` for the
     /// list. The prerenderer has to accept and reject the same containers.
     fn compile_virtual_container(container: &str, row: &str) -> CompilerResult<String> {
+        compile_virtual_container_with(container, row, "size: 36")
+    }
+
+    fn compile_virtual_container_with(
+        container: &str,
+        row: &str,
+        options: &str,
+    ) -> CompilerResult<String> {
         let list =
-            format!("<For each={{[1, 2, 3]}} virtual={{{{ size: 36 }}}}>{{(id) => {row}}}</For>");
+            format!("<For each={{[1, 2, 3]}} virtual={{{{ {options} }}}}>{{(id) => {row}}}</For>");
         let source = format!(
             r#"
-import {{ For }} from "@naos-ui/core"
+import {{ For, Show }} from "@naos-ui/core"
 import {{ Post }} from "./post.wc"
 export function VirtualRows({{ role = "article", extra }}: {{ role?: string; extra?: object }}) {{
   return {}
@@ -6126,6 +6134,232 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
             .expect("`<menu>` is a list element");
         assert_contains(&code, "setAttribute(\"aria-setsize\"");
         assert_contains(&code, "setAttribute(\"aria-posinset\"");
+    }
+
+    #[test]
+    fn transform_component_module_should_lower_a_horizontal_virtual_list() {
+        let compile = |options: &str, mode: crate::CompileMode| {
+            crate::codegen::transform_component_module_with_mode(
+                &virtual_list_source("const WIDTH = 160", "", "", options),
+                "virtual-rows.wc.tsx",
+                &test_package(),
+                DomBackend::Auto,
+                false,
+                mode,
+            )
+            .expect("a horizontal virtual list should compile")
+            .code
+        };
+        let horizontal = "size: WIDTH, axis: \"horizontal\", scroller: \"self\"";
+        let code = compile(horizontal, crate::CompileMode::Development);
+        for expected in [
+            "scaledContainerDriver as __naosVirtualScaledContainerDriver, syncItems as __naosVirtualSyncItems, syncHorizontalSpacer as __naosVirtualSyncHorizontalSpacer, watchPinnedFocusOut",
+            "__naosVirtualScaledContainerDriver(this.#node1, { layout: __naosVirtualFixedLayout(this.#node1Numbers.size), scroller: \"self\", axis: \"horizontal\", signal:",
+            "__naosVirtualSyncHorizontalSpacer(this.#node1,",
+            "\n          __naosCheckHorizontalList(this.localName, this.#node1, node1Driver.scroller, this.#node1Numbers.size);",
+        ] {
+            assert_contains(&code, expected);
+        }
+        // No vertical driver or spacer comes along, and jumps need a `ref`.
+        for unexpected in [
+            " containerDriver as",
+            "VirtualSyncSpacer",
+            "HorizontalScrollOffset",
+        ] {
+            assert!(!code.contains(unexpected), "{unexpected}: {code}");
+        }
+        let production = compile(horizontal, crate::CompileMode::Production);
+        assert!(!production.contains("CheckHorizontalList"), "{production}");
+        assert_contains(
+            &compile(horizontal, crate::CompileMode::Auto),
+            "if (import.meta.env?.DEV ?? true) __naosCheckHorizontalList(",
+        );
+
+        // Horizontal lists scale anyway. `maxSize` changes the limit.
+        for (scaled, limit) in [
+            ("true", ""),
+            ("{ maxSize: 8000000 }", " maxScrollSize: 8000000,"),
+        ] {
+            let options = format!("estimate: 80, axis: \"horizontal\", scaled: {scaled}");
+            assert_contains(
+                &compile(&options, crate::CompileMode::Production),
+                &format!(
+                    "__naosVirtualMeasuredLayout(80), scroller: \"parent\", axis: \"horizontal\",{limit} signal:"
+                ),
+            );
+        }
+
+        // The default can be written out, and generates the same code.
+        assert_eq!(
+            compile("size: WIDTH, axis: \"vertical\"", crate::CompileMode::Auto),
+            compile("size: WIDTH", crate::CompileMode::Auto),
+        );
+    }
+
+    #[test]
+    fn transform_component_module_should_lower_virtual_lists_of_both_axes() {
+        let list = |options: &str| {
+            format!(
+                "<ul><For each={{[1, 2, 3]}} virtual={{{{ size: 36, {options} }}}}>{{(id) => <li key={{id}}>{{id}}</li>}}</For></ul>"
+            )
+        };
+        let source = format!(
+            r#"
+import {{ For, type VirtualListHandle }} from "@naos-ui/core"
+
+export function BothAxes() {{
+  let across = null as VirtualListHandle | null
+  let down = null as VirtualListHandle | null
+  return <div>{}{}</div>
+}}
+"#,
+            list("axis: \"horizontal\", scroller: \"self\", ref: across"),
+            list("scroller: \"self\", ref: down"),
+        );
+        let code =
+            transform_component_module_with_package(&source, "both-axes.wc.tsx", &test_package())
+                .expect("lists of both axes should compile")
+                .code;
+        for expected in [
+            "this.#node2Virtual = __naosVirtualScaledContainerDriver(",
+            "this.#node2Jump = [index, options], __naosHorizontalScrollOffset)",
+            "node2Items.length, __naosHorizontalScrollOffset))",
+            "__naosVirtualSyncHorizontalSpacer(this.#node2,",
+            "this.#node4Virtual = __naosVirtualContainerDriver(",
+            "this.#node4Jump = [index, options]) }",
+            "node4Items.length)) {",
+            "__naosVirtualSyncSpacer(this.#node4,",
+        ] {
+            assert_contains(&code, expected);
+        }
+        assert_eq!(code.matches("__naosCheckHorizontalList(").count(), 1);
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_invalid_horizontal_virtual_lists() {
+        for (options, message) in [
+            (
+                "size: 36, axis: \"x\"",
+                "`virtual.axis` must be \"vertical\" or \"horizontal\".",
+            ),
+            (
+                "size: 36, axis: \"horizontal\", scroller: \"window\"",
+                "`virtual.axis: \"horizontal\"` cannot be combined with `scroller: \"window\"`",
+            ),
+            (
+                "size: 36, headerRows: 1, axis: \"horizontal\"",
+                "`virtual.headerRows` is for tables and grids",
+            ),
+            (
+                "size: 36, horizontal: true",
+                "does not support option `horizontal`. Supported options are `size`, `estimate`, `overscan`, `axis`,",
+            ),
+        ] {
+            let source = virtual_list_source("const across = \"horizontal\"", "", "", options);
+            let error = transform_component_module_with_package(
+                &source,
+                "virtual-rows.wc.tsx",
+                &test_package(),
+            )
+            .expect_err(&format!("`{options}` should be rejected"));
+            assert_contains(&error.to_string(), message);
+        }
+
+        let row = "<li key={id}>{id}</li>";
+        for container in [
+            "<table><tbody>$</tbody></table>",
+            "<table>$</table>",
+            r#"<div role="grid">$</div>"#,
+            r#"<div role="table"><div role="rowgroup">$</div></div>"#,
+            r#"<ul role="treegrid">$</ul>"#,
+        ] {
+            let error =
+                compile_virtual_container_with(container, row, "size: 36, axis: \"horizontal\"")
+                    .expect_err(&format!("`{container}` can't be horizontal"));
+            assert_contains(
+                &error.to_string(),
+                "`virtual.axis: \"horizontal\"` can't be used in a table or grid",
+            );
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_mark_an_axis_that_is_no_literal() {
+        let prelude = "import { axis as imported } from \"./axis\"\nconst axis = \"horizontal\"";
+        for (option, value, message) in [
+            ("axis: ", "\"x\"", "must be \"vertical\" or \"horizontal\"."),
+            ("axis: ", "axis", "must be written as a string literal"),
+            ("", "axis", "must be written as a string literal"),
+            ("axis: ", "imported", "must be written as a string literal"),
+            (
+                "axis: ",
+                "`horizontal`",
+                "must be written as a string literal",
+            ),
+            (
+                "axis: ",
+                "wide ? \"horizontal\" : \"vertical\"",
+                "must be written as a string literal",
+            ),
+        ] {
+            let source = virtual_list_source(
+                prelude,
+                "{ wide = false }: { wide?: boolean }",
+                "",
+                &format!("size: 36, {option}{value}"),
+            );
+            let error = transform_component_module_with_package(
+                &source,
+                "virtual-rows.wc.tsx",
+                &test_package(),
+            )
+            .expect_err(&format!("`{option}{value}` should be rejected"));
+            assert_contains(&error.to_string(), &format!("`virtual.axis` {message}"));
+            let span = error.diagnostics("virtual-rows.wc.tsx")[0]
+                .span
+                .expect("span of the value");
+            assert_eq!(&source[span.start..span.end], value);
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_orient_the_container_of_a_horizontal_list() {
+        let row = r#"<div key={id} role="option">{id}</div>"#;
+        let orientations = |container: &str, options: &str| {
+            compile_virtual_container_with(container, row, options)
+                .unwrap_or_else(|error| panic!("`{container}` should compile: {error}"))
+                .matches("aria-orientation")
+                .count()
+        };
+        let horizontal = "size: 36, axis: \"horizontal\"";
+        for (container, expected) in [
+            // Vertical by default, so a screen reader would announce the wrong keys.
+            (r#"<div role="listbox">$</div>"#, 1),
+            (r#"<ul role={"menu"}>$</ul>"#, 1),
+            (r#"<div role="tree">$</div>"#, 1),
+            (
+                r#"<div role="listbox"><Show when={extra}>$</Show></div>"#,
+                1,
+            ),
+            // Written out, once is enough.
+            (
+                r#"<div role="listbox" aria-orientation="vertical">$</div>"#,
+                1,
+            ),
+            // A spread can change the role, so the author decides.
+            (r#"<div role="listbox" {...extra}>$</div>"#, 0),
+            (r#"<div {...extra} role="listbox">$</div>"#, 0),
+            // These have no orientation, or belong to an element further up.
+            ("<ul>$</ul>", 0),
+            (r#"<div role="list">$</div>"#, 0),
+            (r#"<div role="listbox"><ul>$</ul></div>"#, 0),
+        ] {
+            assert_eq!(orientations(container, horizontal), expected, "{container}");
+        }
+        assert_eq!(
+            orientations(r#"<div role="listbox">$</div>"#, "size: 36"),
+            0
+        );
     }
 
     #[test]

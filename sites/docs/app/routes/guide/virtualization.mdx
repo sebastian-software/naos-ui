@@ -65,9 +65,10 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
 | --- | --- | --- |
-| `size` | `number` | Fixed block size in pixels (selects the lightweight `fixedLayout`). |
-| `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
+| `size` | `number` | Fixed row height in pixels, or width in a horizontal list (selects the lightweight `fixedLayout`). |
+| `estimate` | `number` | Initial row height estimate in pixels, or width in a horizontal list (selects `measuredLayout`). |
 | `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts `overscan` rows or roughly a third of a viewport's worth (estimated from the first visible row's size), whichever is more. |
+| `axis` | `"vertical" \| "horizontal"` | `"horizontal"` puts the rows side by side, see [Horizontal Lists](#horizontal-lists). |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
 | `anchor` | `"start" \| "end"` | `"end"` starts at the last row and stays there when rows are added or the viewport changes size, until the reader scrolls up, for chat and streaming feeds. It also decides what a reader at the very top sees when rows are added there, see [Changes Above the Reader](#changes-above-the-reader). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
@@ -471,6 +472,76 @@ the virtual list by a plain `<For>` and call `host().flushSync()`, so the rows
 exist before the browser opens its search. That works up to about 5,000 rows,
 but not for a search from the browser's menu, which is the only one on phones.
 
+### Horizontal Lists
+
+With `axis: "horizontal"`, a list scrolls sideways, such as a photo strip.
+`size` or `estimate` is then the width of an item:
+
+```tsx
+import { For, type ComponentOptions } from "@naos-ui/core"
+
+export const options = {
+  styles: [
+    `
+    ul { display: flex; overflow-x: auto; margin: 0; padding: 0; list-style: none; }
+    li { flex: none; inline-size: 160px; }
+    img { display: block; inline-size: 100%; }
+    `,
+  ],
+} satisfies ComponentOptions
+
+type Photo = { id: string; title: string; url: string }
+
+export function PhotoStrip({ photos = [] }: { photos?: Photo[] }) {
+  return (
+    <ul aria-label="Photos" tabindex="0">
+      <For each={photos} virtual={{ size: 160, axis: "horizontal", scroller: "self" }}>
+        {(photo) => (
+          <li key={photo.id}>
+            <img src={photo.url} alt={photo.title} />
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+```
+
+Your CSS has to put the items next to each other in one line. These layouts
+work:
+
+| Layout | CSS of the list | CSS of the items |
+| --- | --- | --- |
+| Flex row | `display: flex` | `flex: none`, or they shrink |
+| Inline blocks | `white-space: nowrap` | `display: inline-block` |
+| Grid with one row | `display: grid; grid-auto-flow: column; grid-auto-columns: max-content` | their width |
+
+Grid columns with a fixed width don't work, because the space for the items that
+aren't rendered is one of the columns. In development, the list logs a warning
+if its items stack, wrap or are narrower than `size`, or if nothing scrolls
+sideways.
+
+* Set `overflow-x: auto` on the list for `scroller: "self"`, or on an element
+  around it for `scroller: "parent"`. The page can't be the scroll container, so
+  the compiler rejects `scroller: "window"`. It also rejects tables and grids.
+* If nothing in the list takes focus, set `tabindex="0"` on the scroll container.
+  Otherwise it can't be scrolled with the keyboard in Safari.
+* A row can't contain another `<For>`. For a horizontal list in the rows of a
+  vertical one, make it a component of its own, such as
+  `<PhotoStrip photos={album.photos} />`.
+* In a right-to-left page, the list starts at the right. `align: "start"` and
+  `"end"` of `scrollToIndex()` follow the reading direction.
+* Use `scroll-snap-type: x proximity`. With `mandatory`, the browser stops at
+  the last rendered item.
+* Horizontal lists always use scaled scrolling and need `scaled` only to change
+  `maxSize`. Their code is about 2 kB (min+gz) larger than for a vertical list.
+* Screen readers expect a `listbox`, `menu` or `tree` to be vertical, so the
+  compiler adds `aria-orientation="horizontal"` to it. Set the attribute
+  yourself if you want another value, if the role isn't a fixed string, or if
+  the element has a spread. Put it after the spread, as in
+  `<ul role="menu" {...attrs} aria-orientation="horizontal">`. Handling the left
+  and right arrow keys is up to you. Lists such as `<ul>` have no orientation.
+
 ### Known Limits
 
 Only the rows near the viewport exist in the DOM, so
@@ -680,7 +751,8 @@ active descendant. For a full combobox, use a component library and pass it
 
 * [Built-in virtualization demos](../../demos/#virtual-list-case): 100k fixed
   list, sortable table with keyboard navigation, variable-height chat feed,
-  cursor-paged async feed, and a sparse offset-paged window.
+  cursor-paged async feed, sparse offset-paged window, and a horizontal photo
+  strip.
 * [Playground — Virtual list](../../playground/?example=virtual-list): edit
   `<For virtual>` with live `onRangeChange` window tracking and a field that
   jumps to a row and focuses it.

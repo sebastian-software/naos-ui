@@ -54,7 +54,7 @@ come from the TSDoc on each export.
 | `Match`                         | Preview      | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
 | `For`                           | Preview      | Item-keyed list control-flow primitive with `motion="flip"`, `virtual` windowing, and opt-in bounded `keepAlive` row retention.               |
 | `Index`                         | Preview      | Position-keyed list control-flow primitive with item accessors.                                                                               |
-| `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, `ref`.        |
+| `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `axis`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, `ref`. |
 | `VirtualRange`                  | Experimental | `{ start, end, count }` window passed to `onRangeChange`.                                                                                     |
 | `VirtualListHandle`             | Experimental | What `virtual={{ ref }}` receives: `scrollToIndex(index, { align, behavior })` jumps to a row, rendered or not.                               |
 | `ComponentOptions`              | Preview      | Component styles, explicit registration, shadow focus delegation, and opt-in prop-to-attribute reflection (`reflect`).                        |
