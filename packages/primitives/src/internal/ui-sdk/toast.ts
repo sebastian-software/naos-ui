@@ -8,6 +8,29 @@ import type { UiToastRegionElement } from "@ui-sdk/web/toast"
 const notifications = createToaster<string | Node>({ duration: 5000 })
 export const maxVisibleToasts = 4
 
+/**
+ * Listeners run once per microtask, however many toasts were added. The region
+ * builds, measures and removes an element for each toast it gets to see, also
+ * for one that newer toasts push back into the queue before the next paint.
+ */
+const subscribe = notifications.subscribe
+notifications.subscribe = (listener) => {
+  let subscribed = true
+  let scheduled = false
+  const unsubscribe = subscribe(() => {
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(() => {
+      scheduled = false
+      if (subscribed) listener()
+    })
+  })
+  return () => {
+    subscribed = false
+    unsubscribe()
+  }
+}
+
 export function createNaosToast({
   closable,
   dismissLabel = "Dismiss",
@@ -78,7 +101,8 @@ export function bindToastRegion(
         status(id, "queued")
       }
     }
-    for (const id of next) {
+    // The toaster lists the newest first; report in the order they were added.
+    for (const id of [...next].reverse()) {
       if (visible.has(id)) continue
       reported.add(id)
       status(id, "visible")

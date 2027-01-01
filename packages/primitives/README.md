@@ -155,3 +155,6 @@ There is one toaster per page. Every `naos-toast` adds to it, and every
 `naos-status-change` reports `visible` when a toast is shown, `queued` when
 newer toasts push it out of view while it is still waiting, and `dismissing`
 then `unmounted` once it is gone.
+
+Toasts added in the same task appear together. If there are more than four, the
+root shows the newest four; an older one reports `visible` once there is room.
