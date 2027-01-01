@@ -1,3 +1,5 @@
+import type { NaosVirtualLayout } from "./types.js"
+
 /** Whether the browser animates a scroll: "auto" does under CSS `scroll-behavior: smooth`. */
 export function isSmooth(behavior: ScrollBehavior, element: Element): boolean {
   return (
@@ -22,23 +24,26 @@ type ScrollState = [
   /**
    * Whether a smooth scroll is running. Any other scroll would stop it halfway.
    * It ends at its target, when the user scrolls away from it, or when it
-   * stands still.
+   * stands still. With `untilEnd`, it runs until its `scrollend`.
    */
-  isRunning: () => boolean,
-  /** Call on `scrollend`: the user may have stopped a smooth scroll. */
-  ended: () => void,
+  isRunning: (untilEnd?: boolean) => boolean,
+  /**
+   * Call on `scrollend`: the user may have stopped a smooth scroll. Returns
+   * whether none is running now. The event of the scroll before it can arrive
+   * late, even after the smooth scroll started to move (WebKit on Linux).
+   */
+  ended: () => boolean,
 ]
 
 export function scrollState(read: () => number): ScrollState {
   let exact = 0
   let landed = 0
+  let from = 0
+  let endedAt = 0
   let target = NaN
   let distance = 0
   let movedAt = 0
 
-  const ended = (): void => {
-    target = NaN
-  }
   return [
     () => {
       const px = read()
@@ -46,21 +51,43 @@ export function scrollState(read: () => number): ScrollState {
     },
     (px, behavior, element) => {
       const smooth = isSmooth(behavior, element)
-      target = smooth ? px : NaN
-      distance = Infinity
-      landed = read()
+      from = landed = read()
       exact = Math.abs(landed - px) < 1 ? px : landed
+      target = smooth && exact !== px ? px : NaN
+      distance = Infinity
       return smooth
     },
-    () => {
+    (untilEnd) => {
       const left = Math.abs(target - read())
       if (left < distance) {
         distance = left
         movedAt = Date.now()
       }
-      if (left < 1 || left > distance + 1 || Date.now() > movedAt + STANDSTILL_MS) ended()
-      return target === target
+      if (left > distance + 1 || Date.now() > movedAt + STANDSTILL_MS) target = NaN
+      return target === target && (untilEnd || left >= 1)
     },
-    ended,
+    () => {
+      const px = read()
+      // When it didn't start where the last scroll ended, that one still has to end.
+      if (Math.abs(target - px) < 1 || (px !== from && from === endedAt)) target = NaN
+      endedAt = target === target ? from : px
+      return target !== target
+    },
   ]
+}
+
+/**
+ * Whether a jump to a row at the end of the list goes on to the end of the
+ * scroller, `rest` pixels further. It does after a margin or a short footer, so
+ * a chat stays at its end, but the row has to stay in view: all of it, or half
+ * a viewport of one that doesn't fit.
+ */
+export function goesOn(
+  layout: NaosVirtualLayout,
+  row: number,
+  rest: number,
+  viewportSize: number,
+): boolean {
+  const size = layout.total() - layout.offset(row)
+  return rest <= (size > viewportSize ? viewportSize / 2 : viewportSize - size)
 }

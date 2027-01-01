@@ -15,6 +15,25 @@ function composedParent(node: Node): Node | null {
 }
 
 /**
+ * The element whose box a list has. `<Show>` and sibling elements put the rows
+ * into a `display: contents` wrapper, which has none: it never counts as
+ * visible, and it never changes size.
+ */
+export function boxOf(list: Element): Element {
+  let box: Node = list
+  while (globalThis.getComputedStyle?.(box as Element).display === "contents") {
+    box = composedParent(box)!
+  }
+  return box as Element
+}
+
+/** The size of a box, to tell whether a ResizeObserver still has to report it. */
+export function sizeOf(box: Element): string {
+  const { offsetWidth, offsetHeight } = box as HTMLElement
+  return `${offsetWidth} ${offsetHeight}`
+}
+
+/**
  * Whether `data-naos-virtual="off"` is set on the list, its scroller, or an
  * element between them. An unsized `overflow: auto` wrapper the driver moved
  * past still opts its list out (#521).
@@ -156,8 +175,10 @@ export function syncSpacer(
     const table = container.matches("tbody,table")
     const item = container.matches("ul,ol,menu")
     spacer = document.createElement(table ? "tr" : item ? "li" : "div")
-    // Rows ignore padding and margin, and only list items have a list style.
-    spacer.style.cssText = "padding:0;margin:0;border:0;list-style:none;pointer-events:none"
+    // Rows ignore padding and margin, and only list items have a list style. In
+    // a flex column the spacer would shrink.
+    spacer.style.cssText =
+      "flex:none;padding:0;margin:0;border:0;list-style:none;pointer-events:none"
     if (table) {
       const td = document.createElement("td")
       td.style.cssText = spacer.style.cssText

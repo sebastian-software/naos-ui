@@ -1,9 +1,17 @@
-import { isVirtualOff, resolveHorizontalScroller, resolveScroller } from "./dom.js"
-import { isSmooth, scrollState } from "./scroll-state.js"
+import {
+  boxOf,
+  isVirtualOff,
+  resolveHorizontalScroller,
+  resolveScroller,
+  sizeOf,
+  syncHorizontalSpacer,
+  syncSpacer,
+} from "./dom.js"
+import { goesOn, isSmooth, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
+import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
   NaosVirtualDriver,
-  NaosVirtualRowMeasurer,
   NaosVirtualScaledDriverOptions,
   NaosVirtualScrollAlign,
   NaosVirtualScrollToOptions,
@@ -104,6 +112,8 @@ export function scaledContainerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The size of the list when it was last reported.
+  let boxSize = ""
   let containerOffset = 0
   let lastScroll = getScroll()
   let direction = 0
@@ -195,6 +205,8 @@ export function scaledContainerDriver(
    * corrects from the position before that change.
    */
   function syncLogical(): number {
+    // A hidden scroller is at 0 until it shows again.
+    if (viewportSize <= 0) return logicalPos
     if (!isScaled()) {
       if (syncedScaled) {
         syncedScaled = false
@@ -239,7 +251,8 @@ export function scaledContainerDriver(
         target &&
         delta * heading > 0 &&
         dom >= Math.min(target.fromDom, target.dom) &&
-        dom <= Math.max(target.fromDom, target.dom)
+        // The end is closer when the viewport grew on the way.
+        dom < Math.min(Math.max(target.fromDom, target.dom), maxDomScroll() - 1)
       ) {
         // Frames on the way interpolate toward it.
         logicalPos =
@@ -284,6 +297,10 @@ export function scaledContainerDriver(
     const logical = syncLogical()
     return isScaled() ? clampLogical(logical) : rawScroll()
   }
+
+  const box = boxOf(container)
+  /** A hidden list keeps its place, and must not scroll what's around it. */
+  const isHidden = (): boolean => box.checkVisibility?.() === false
 
   /** Pins the scaled logical position to the list end and scrolls there after the render. */
   function scheduleEnd(afterFlush = false): void {
@@ -349,7 +366,8 @@ export function scaledContainerDriver(
   /** Whether the viewport top is inside the list, not in content before or after it. */
   function isInList(): boolean {
     const raw = rawScroll()
-    return viewportSize > 0 && raw >= 0 && raw <= maxDomScroll() + 1
+    // The space before row 0 belongs to a list that scrolls itself.
+    return viewportSize > 0 && (raw >= 0 || scroller === container) && raw <= maxDomScroll() + 1
   }
 
   /** Scrolls to `next` once rendered, or drops a stale pending scroll when already there. */
@@ -385,7 +403,7 @@ export function scaledContainerDriver(
     const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) || 0
     const style = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : undefined
     rtl = horizontal && style?.direction === "rtl"
-    if (scroller === container && rawSize > 0 && style) {
+    if (scroller === box && rawSize > 0 && style) {
       const overflow = horizontal ? style.overflowX : style.overflowY
       if (overflow === "visible" || overflow === "clip") {
         viewportSize = 0
@@ -394,37 +412,23 @@ export function scaledContainerDriver(
       }
     }
     viewportSize = rawSize
-    measureOffset()
   }
 
-  /** Where the list starts in the scroller. Content before it can change without a resize. */
+  /** Where row 0 starts in the scroller. Content before it can change without a resize. */
   function measureOffset(): void {
-    if (scroller === container) containerOffset = 0
     // A collapsed scroller keeps its scroll position, so it keeps the offset too.
-    if (scroller === container || viewportSize === 0) return
-    const containerRect = container.getBoundingClientRect()
-    const rect = isRoot ? undefined : scroller.getBoundingClientRect()
-    // From the scroller's padding edge (borders and a leading scrollbar aren't
-    // scrolled content), on the inline-start side, which is the right in RTL.
-    const left = rect ? rect.left + (scroller.clientLeft || 0) : 0
-    const right = rect
-      ? rect.right -
-        Math.max(
-          0,
-          (scroller.offsetWidth || 0) - (scroller.clientWidth || 0) - (scroller.clientLeft || 0),
-        )
-      : scroller.clientWidth
-    const top = rect ? rect.top + (scroller.clientTop || 0) : 0
-    containerOffset =
-      (!horizontal
-        ? containerRect.top - top
-        : rtl
-          ? right - containerRect.right
-          : containerRect.left - left) + readScroll()
+    if (viewportSize <= 0 || isHidden()) return
+    const prev = containerOffset
+    containerOffset = listStart(scroller === box)
+    // A scroll that waits for the render goes to a place in the list.
+    if (pendingScroll !== null) pendingScroll += containerOffset - prev
+    if (scrollOverride !== null) scrollOverride += containerOffset - prev
   }
 
   /** Re-reads the container offset; returns whether it changed. */
   function refreshOffset(): boolean {
+    // Nothing before the rows changes in a list that scrolls itself.
+    if (scroller === container) return false
     const prev = containerOffset
     measureOffset()
     if (containerOffset === prev) return false
@@ -433,16 +437,24 @@ export function scaledContainerDriver(
   }
 
   function updatePinEnd(pos: number): void {
-    if (isRunning() || viewportSize <= 0 || pendingScroll === Infinity) return
-    pinnedToEnd = isAtEnd(pos)
-    // Rows can have moved the end while a smooth jump was on its way there.
-    if (Math.abs(pos - endJump) < 1) {
-      pinnedToEnd = true
-      // In a scaled list only the rows move. Chromium skips the `scrollend` of
-      // the jump when it is told to scroll to where it is.
-      if (!isAtEnd(pos)) scheduleEnd()
-      else if (isScaled()) anchorLogical(Infinity)
-    }
+    // First, as it follows the jump on every scroll.
+    const running = isRunning()
+    if (anchor !== "end" || viewportSize <= 0 || pendingScroll === Infinity || isHidden()) return
+    // A jump stops early when the end came closer on its way: the viewport grew,
+    // or rows are smaller than their estimate.
+    endJump = Math.min(endJump, renderedMaxScroll())
+    const arrived = pos > endJump - 1
+    if (running && !arrived) return
+    const atEnd = isAtEnd(pos)
+    // Readers leave the end by scrolling up, or on the document also by scrolling
+    // on. New rows only move it away.
+    const isBehind = pinnedToEnd && pos >= lastScroll && (!isRoot || pos < maxScroll())
+    pinnedToEnd = arrived || atEnd || isBehind
+    // Rows can have moved the end while a smooth jump was on its way there. In a
+    // scaled list only the rows move. Chromium skips the `scrollend` of the jump
+    // when it is told to scroll to where it is.
+    if (pinnedToEnd && (running || !atEnd)) scheduleEnd()
+    else if (arrived && isScaled()) anchorLogical(Infinity)
     endJump = Number.NaN
   }
 
@@ -544,9 +556,16 @@ export function scaledContainerDriver(
       : Math.max(0, layoutMax)
   }
 
-  /** Within the pin threshold of the list end (on the document, from either side). */
-  function isAtEnd(pos: number): boolean {
-    const end = maxScroll(!isRoot)
+  /**
+   * Whether `pos`, or where a jump to `row` goes, is within the pin threshold of
+   * the list end (on the document, from either side).
+   */
+  function isAtEnd(pos: number, row = -1): boolean {
+    // Rows smaller than their estimate end the DOM before the layout. A jump
+    // renders other rows first, and can go on from the end of the list.
+    const domEnd = renderedMaxScroll()
+    const toRow = row >= 0 && (isRoot || goesOn(layout, row, domEnd - pos, viewportSize))
+    const end = toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd)
     return (
       anchor === "end" &&
       pos >= end - PIN_END_THRESHOLD_PX &&
@@ -554,36 +573,46 @@ export function scaledContainerDriver(
     )
   }
 
-  /** The furthest the rendered DOM scrolls now (NaN when the scroller can't tell). */
+  /**
+   * The furthest the rendered DOM scrolls now (`Infinity` when the scroller
+   * can't tell). Firefox reports the scroll of a growing viewport before its new
+   * size.
+   */
   function renderedMaxScroll(): number {
-    return Math.max(0, (horizontal ? scroller.scrollWidth : scroller.scrollHeight) - viewportSize)
+    const [size, viewport] = horizontal
+      ? [scroller.scrollWidth, scroller.clientWidth]
+      : [scroller.scrollHeight, scroller.clientHeight]
+    return Math.max(0, (size ?? Infinity) - viewport)
   }
 
   function applyPendingScroll(): void {
-    let target = pendingScroll
+    // Content before the list can change in the same render.
+    if (scroller !== container) measureOffset()
+    const target = pendingScroll
     pendingScroll = null
     scrollOverride = null
-    // A hidden list must not scroll what's around it.
-    if (destroyed || target === null || container.checkVisibility?.() === false) return
-    // Content before the list can change in the same render.
-    target -= containerOffset
-    measureOffset()
-    target += containerOffset
+    if (destroyed || target === null || isHidden()) return
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     const from = getScroll()
-    setScroll(clamped, pendingBehavior)
+    // Without a `scrollend`, WebKit's smooth jump may be in its last frame. It
+    // never fires one when it is stopped there.
+    if (Math.abs(clamped - from) >= 1 || !isRunning(true)) setScroll(clamped, pendingBehavior)
     const animated = pendingBehavior !== "instant"
-    lastScroll = getScroll() || (animated ? 0 : clamped)
+    lastScroll = getScroll()
     // An animation that can't move fires no scroll events to end its target.
     if (animated && Math.abs(Math.min(clamped, renderedMaxScroll()) - from) <= 1) {
       smoothTarget = null
     }
     syncAnchorDom()
     measurer?.onScroll(true)
+    // Rows too far away until now didn't show their spacing, and it can have
+    // changed in the same render.
+    syncSpacing()
     // Landing short of the target (the list shrank) may not move the DOM, so
-    // no scroll event would refresh a range computed for the target.
-    if (clamped !== target) syncRange(true, true)
+    // no scroll event would refresh a range computed for the target. The end is
+    // no such target: in a list that was just hidden, it would render forever.
+    if (clamped !== target && target < Infinity) syncRange(true, true)
   }
 
   function schedulePostRenderScroll(
@@ -641,14 +670,40 @@ export function scaledContainerDriver(
     return Math.max(0, Math.min(maxScroll(isRoot), logicalToDom(targetLogical) + containerOffset))
   }
 
-  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
+  /** Where an element is in the scrolled content; see `trackSpacing()`. */
+  function measure(element: Element) {
+    const rect = element.getBoundingClientRect()
+    const box = isRoot ? undefined : scroller.getBoundingClientRect()
+    // From the scroller's padding edge (borders and a leading scrollbar aren't
+    // scrolled content), on the inline-start side, which is the right in RTL.
+    const left = box ? box.left + (scroller.clientLeft || 0) : 0
+    const right = box
+      ? box.right -
+        Math.max(
+          0,
+          (scroller.offsetWidth || 0) - (scroller.clientWidth || 0) - (scroller.clientLeft || 0),
+        )
+      : scroller.clientWidth
+    const top = box ? box.top + (scroller.clientTop || 0) : 0
+    const start = !horizontal ? rect.top - top : rtl ? right - rect.right : rect.left - left
+    const { offsetWidth, offsetHeight } = element as HTMLElement
+    return [
+      start + readScroll(),
+      Math.abs(start) < EXACT_PX && (horizontal ? rect.width : rect.height),
+      horizontal ? offsetWidth : offsetHeight,
+    ] as const
+  }
+
+  const hooks = {
     horizontal,
+    isHidden,
+    isRunning,
     getScrollOffset: readerPosition,
     getMaxScrollOffset: () => (isScaled() ? Infinity : renderedMaxScroll() - containerOffset),
-    setScrollOffset(px, correction) {
+    setScrollOffset(px: number, correction?: number) {
       const position = correction ? px - includedJump : px
       deferredJump = includedJump = 0
-      if (pinnedToEnd) {
+      if (hooks.isPinnedToEnd()) {
         scheduleEnd(true)
         return
       }
@@ -665,10 +720,14 @@ export function scaledContainerDriver(
       }
     },
     getViewportSize: () => viewportSize,
-    isPinnedToEnd: () => pinnedToEnd,
+    isPinnedToEnd() {
+      // The scroll that brought the list to its end can still be unreported.
+      if (!pinnedToEnd) updatePinEnd(getScroll())
+      return pinnedToEnd
+    },
     // The reachable destination, so a finished smooth scroll matches it.
     // Scaled targets are already clamped, and scrolls land on them exactly.
-    targetOffsetForIndex(index, align) {
+    targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign) {
       const target = targetLogicalOffsetForIndex(index, align)
       if (target === null) return null
       return isScaled() ? target : targetScroll(target) - containerOffset
@@ -683,17 +742,25 @@ export function scaledContainerDriver(
       lastLeading = NaN
       syncRange(true, true)
     },
-  })
+  }
+  const [spacing, listStart, syncSpacing] = trackSpacing(
+    container,
+    box,
+    layout,
+    hooks,
+    measure,
+    measureOffset,
+    horizontal ? syncHorizontalSpacer : syncSpacer,
+  )
+  const measurer = layout.bindMeasurer?.(events, hooks)
 
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
     const current = getScroll()
-    if (current !== lastScroll) {
-      direction = current > lastScroll ? 1 : -1
-      lastScroll = current
-    }
+    if (current !== lastScroll) direction = current > lastScroll ? 1 : -1
     updatePinEnd(current)
+    lastScroll = current
     measurer?.onScroll()
     syncRange(true, false, true)
   }
@@ -705,10 +772,13 @@ export function scaledContainerDriver(
    * follow, so nothing moves on screen.
    */
   function handleScrollEnd(): void {
+    if (destroyed || !ended()) return
     smoothTarget = null
-    ended()
-    if (destroyed) return
     updatePinEnd(getScroll())
+    measurer?.onScrollEnd()
+    lastScroll = getScroll()
+    // What the ResizeObserver still has to report isn't painted either.
+    syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
       if (offsetChanged) syncRange(true)
@@ -746,21 +816,20 @@ export function scaledContainerDriver(
   }
 
   measureGeometry()
+  measureOffset()
   syncRange(false)
 
   function listen(add: boolean): void {
     const method = add ? "addEventListener" : "removeEventListener"
-    events[method]("scroll", handleScroll, { passive: true })
-    events[method]("scrollend", handleScrollEnd, { passive: true })
-    events[method]("resize", handleResize, { passive: true })
+    events[method]("scroll", handleScroll)
+    events[method]("scrollend", handleScrollEnd)
+    events[method]("resize", handleResize)
   }
 
   /**
    * Re-resolves the scroller and measures it: an unsized `overflow: auto`
    * ancestor stops counting once it grows with its rows (#341). Scrollers it
-   * leaves stay observed, so it comes back when one starts to overflow. A
-   * measurer keeps its `scrollend` listener on the first scroller; its fallback
-   * timer ends deferred corrections instead.
+   * leaves stay observed, so it comes back when one starts to overflow.
    */
   function followScroller(): void {
     const next = resolve()
@@ -780,6 +849,7 @@ export function scaledContainerDriver(
     anchorDom = Number.NaN
     containerOffset = 0
     measureGeometry()
+    measureOffset()
     if (toEnd) scheduleEnd()
   }
 
@@ -793,19 +863,34 @@ export function scaledContainerDriver(
 
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    boxSize = sizeOf(box)
     if (
       !isRoot &&
-      scroller !== container &&
+      scroller !== box &&
+      // A list that shows again goes back to its end.
+      !pinnedToEnd &&
       Array.isArray(entries) &&
       entries.length > 0 &&
-      entries.every((e) => e.target === container) &&
+      entries.every((e) => e.target === box) &&
       (horizontal
         ? scroller.scrollWidth > scroller.clientWidth
         : scroller.scrollHeight > scroller.clientHeight)
     ) {
-      return
+      return syncSpacing()
     }
+    const wasVisible = viewportSize
     followScroller()
+    syncSpacing()
+    measureOffset()
+    if (pinnedToEnd && viewportSize > 0 && !isHidden()) {
+      // A reader who scrolled up just now stays. A taller viewport moves the end
+      // up, and so do rows smaller than their estimate.
+      const pos = getScroll()
+      const end = Math.min(maxScroll(), renderedMaxScroll())
+      if (wasVisible && pos < lastScroll && pos < end - PIN_END_THRESHOLD_PX) {
+        pinnedToEnd = false
+      } else scheduleEnd(true)
+    }
     syncRange(true, Boolean(measurer))
   }
 
@@ -815,7 +900,7 @@ export function scaledContainerDriver(
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
       // The list's own size decides whether an ancestor counts as unsized.
-      resizeObserver.observe(container)
+      resizeObserver.observe(box)
     }
     signal?.addEventListener("abort", destroy, { once: true })
   }
@@ -827,7 +912,7 @@ export function scaledContainerDriver(
       !isRunning() &&
       (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
       // Nobody reads a hidden list.
-      container.checkVisibility?.() !== false
+      !isHidden()
     ) {
       return layout.range(top, top + viewportSize)
     }
@@ -845,10 +930,14 @@ export function scaledContainerDriver(
     const prevCount = layout.length()
     const inList = isInList()
     const delta = layout.setLength(count, shift, at)
-    if (!horizontal && target === "parent" && layout.total() !== checkedTotal) {
-      checkedTotal = layout.total()
-      queueMicrotask(followSpilledRows)
-    }
+    const resized = layout.total() !== checkedTotal
+    checkedTotal = layout.total()
+    queueMicrotask(() => {
+      if (destroyed) return
+      if (resized && !horizontal && target === "parent") followSpilledRows()
+      // A scroll that waits goes to a row that isn't painted yet.
+      syncSpacing(scrollOverride === null ? start : undefined, true)
+    })
     if (layout.length() === 0) {
       // Corrections queued for the old rows would otherwise land on whatever
       // fills the list next. A shift below still applies to the removal.
@@ -891,6 +980,7 @@ export function scaledContainerDriver(
     const align = scrollOptions?.align ?? "nearest"
     // Content before the list can change without a scroll or resize event.
     const offsetChanged = refreshOffset()
+    syncSpacing(start, true)
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
     if (targetLogical === null) {
       if (offsetChanged) syncRange(true, true)
@@ -911,7 +1001,7 @@ export function scaledContainerDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "instant" : requested
     const smooth = isSmooth(behavior, scroller) && Math.abs(next - getScroll()) > 1
-    const toEnd = isAtEnd(next)
+    const toEnd = isAtEnd(next, clamped)
     pinnedToEnd = toEnd && !smooth
     endJump = toEnd && smooth ? next : Number.NaN
 
@@ -944,7 +1034,7 @@ export function scaledContainerDriver(
       } else {
         syncAnchorDom()
       }
-      lastScroll = applied || next
+      lastScroll = applied
     }
     measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth || offsetChanged) syncRange(true, true)
@@ -952,7 +1042,7 @@ export function scaledContainerDriver(
 
   function segments(persistedIndices?: readonly number[]): NaosVirtualSegment[] {
     if (!isScaled()) {
-      return computeVirtualSegments(layout, start, end, persistedIndices)
+      return computeVirtualSegments(layout, start, end, persistedIndices, spacing)
     }
 
     const count = layout.length()
@@ -972,21 +1062,27 @@ export function scaledContainerDriver(
       afterPinned.sort((a, b) => a - b)
     }
 
-    const totalDom = domTotal()
-    const startOffset = layout.offset(start)
-    const endOffset = end < count ? layout.offset(end) : layout.total()
-    const windowSize = Math.max(0, endOffset - startOffset)
-
-    let beforePinnedSize = 0
-    for (const idx of beforePinned) beforePinnedSize += layout.size(idx)
-    let afterPinnedSize = 0
-    for (const idx of afterPinned) afterPinnedSize += layout.size(idx)
+    const [head, joint, tail] = spacing
+    const windowSize = layout.offset(end - 1) + layout.size(end - 1) - layout.offset(start)
+    // Rows pinned outside the window stack up at the ends of the DOM range.
+    const gap = count > 1 ? layout.offset(1) - layout.size(0) : 0
+    const stackSize = (indices: number[]): number =>
+      indices.reduce((sum, idx) => sum + layout.size(idx) + gap, -gap)
 
     // From the last sync, like `start` and `end`: a list that empties its
     // container before rendering has already lost its scroll position here.
-    const leadingSpacer = Math.max(0, lastLeading - beforePinnedSize)
-    const used = beforePinnedSize + leadingSpacer + windowSize + afterPinnedSize
-    const trailingSpacer = Math.max(0, totalDom - used)
+    const before = beforePinned.length > 0 ? stackSize(beforePinned) : 0
+    const leadingSpacer = start
+      ? Math.max(0, lastLeading - (beforePinned.length > 0 ? before + joint : head))
+      : 0
+    const windowStart = leadingSpacer > 0 ? lastLeading : beforePinned.length > 0 ? before + gap : 0
+    const trailingSpacer = Math.max(
+      0,
+      domTotal() -
+        windowStart -
+        windowSize -
+        (afterPinned.length > 0 ? stackSize(afterPinned) + joint : tail),
+    )
 
     const result: NaosVirtualSegment[] = []
     for (const idx of beforePinned) {
@@ -1024,11 +1120,7 @@ export function scaledContainerDriver(
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
     unobserveRow: (element: Element) => measurer?.unobserve(element),
     scrollToIndex,
-    measure() {
-      if (destroyed) return
-      followScroller()
-      syncRange(true, true)
-    },
+    measure: handleResize,
     destroy,
   }
 }

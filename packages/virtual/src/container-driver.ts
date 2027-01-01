@@ -1,10 +1,10 @@
-import { isVirtualOff, resolveScroller } from "./dom.js"
-import { scrollState } from "./scroll-state.js"
+import { boxOf, isVirtualOff, resolveScroller, sizeOf, syncSpacer } from "./dom.js"
+import { goesOn, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
+import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
   NaosVirtualDriver,
   NaosVirtualDriverOptions,
-  NaosVirtualRowMeasurer,
   NaosVirtualScrollAlign,
   NaosVirtualScrollToOptions,
   NaosVirtualSegment,
@@ -52,7 +52,11 @@ export function containerDriver(
   }
   const target = options.scroller ?? "parent"
   bind(resolveScroller(container, target))
-  const [getTop, scrolled, isRunning, ended] = scrollState(() => scroller.scrollTop || 0)
+  const readTop = (): number => scroller.scrollTop || 0
+  const [getTop, scrolled, isRunning, ended] = scrollState(readTop)
+  const box = boxOf(container)
+  /** A hidden list keeps its place, and must not scroll what's around it. */
+  const isHidden = (): boolean => box.checkVisibility?.() === false
 
   let start = 0
   let end = 0
@@ -60,6 +64,8 @@ export function containerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The size of the list when it was last reported.
+  let boxSize = ""
   let containerOffset = 0
   let lastScrollTop = getTop()
   let direction = 0
@@ -74,22 +80,21 @@ export function containerDriver(
   function measureGeometry(): void {
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
-      scroller === container &&
+      scroller === box &&
       globalThis.getComputedStyle &&
       /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
         : scroller.clientHeight || 0
-    measureOffset()
   }
 
-  /** Where the list starts in the scroller. Content above it can change without a resize. */
+  /** Where row 0 starts in the scroller. Content above it can change without a resize. */
   function measureOffset(): void {
-    containerOffset =
-      scroller === container || !viewportSize
-        ? 0
-        : container.getBoundingClientRect().top -
-          (isRoot ? 0 : scroller.getBoundingClientRect().top) +
-          (scroller.scrollTop || 0)
+    if (isHidden()) return
+    const prev = containerOffset
+    containerOffset = listStart(scroller === box)
+    // A scroll that waits for the render goes to a place in the list.
+    if (pendingScrollTop !== null) pendingScrollTop += containerOffset - prev
+    if (scrollOverride !== null) scrollOverride += containerOffset - prev
   }
 
   function computeRange(): readonly [number, number] {
@@ -133,22 +138,35 @@ export function containerDriver(
     if (notify && !destroyed) onRange()
   }
 
-  /** Whether the list stays at its end: with `top` as the position, or as where a jump goes. */
-  function updatePinEnd(top: number, isJump = false): void {
+  /** Whether the list stays at its end: with `top` as the position, or as where a jump to `row` goes. */
+  function updatePinEnd(top: number, row = -1): void {
+    const isJump = row >= 0
     const running = isRunning()
-    if (!isEnd || !viewportSize || pendingScrollTop === Infinity || (running && !isJump)) return
-    // Rows can have moved the end while a smooth jump was on its way there.
-    const arrived = !isJump && Math.abs(top - endJump) < 1
-    const delta = top - maxScroll(!isRoot)
+    if (!isEnd || !viewportSize || pendingScrollTop === Infinity || isHidden()) return
+    // Rows smaller than their estimate end the DOM before the layout. Firefox
+    // reports the scroll of a growing viewport before its new size.
+    const domEnd = scroller.scrollHeight - scroller.clientHeight
+    // A jump stops early when the end came closer on its way: the viewport grew,
+    // or rows are smaller than their estimate.
+    endJump = Math.min(endJump, domEnd)
+    const arrived = !isJump && top > endJump - 1
+    if (running && !isJump && !arrived) return
+    // A jump renders other rows first, and can go on from the end of the list.
+    const toRow = isJump && (isRoot || goesOn(layout, row, domEnd - top, viewportSize))
+    const delta = top - (toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd))
     const atEnd = (isRoot ? Math.abs(delta) : -delta) <= PIN_END_THRESHOLD_PX
-    pinnedToEnd = arrived || (atEnd && !running)
+    // Readers leave the end by scrolling up. New rows only move it away.
+    const isBehind = pinnedToEnd && !isJump && delta < 0 && top >= lastScrollTop
+    pinnedToEnd = arrived || ((atEnd || isBehind) && !running)
     endJump = atEnd && running ? top : NaN
-    if (arrived && !atEnd) schedulePostRenderScroll(Infinity)
+    // Rows can have moved the end while a smooth jump was on its way there.
+    if (pinnedToEnd && (running || !atEnd)) schedulePostRenderScroll(Infinity)
   }
 
   function refreshOffset(): boolean {
+    // Nothing above the rows changes in a list that scrolls itself.
     const prev = containerOffset
-    measureOffset()
+    if (scroller !== container) measureOffset()
     if (containerOffset === prev) return false
     updatePinEnd(getTop())
     return true
@@ -180,19 +198,22 @@ export function containerDriver(
   }
 
   function applyPendingScroll(): void {
-    let target = pendingScrollTop
-    pendingScrollTop = scrollOverride = null
-    // A jump can have replaced it. A hidden list must not scroll what's around it.
-    if (destroyed || target === null || container.checkVisibility?.() === false) return
     // Content above the list can change in the same render: a "loading" row
     // that goes away, or another list on the same scroller.
-    target -= containerOffset
-    measureOffset()
-    target += containerOffset
+    if (scroller !== container) measureOffset()
+    const target = pendingScrollTop
+    pendingScrollTop = scrollOverride = null
+    // A jump can have replaced it.
+    if (destroyed || target === null || isHidden()) return
     const top = Math.min(maxScroll(!isRoot || target < Infinity), target)
-    scrollTo(top, pendingBehavior)
+    // Without a `scrollend`, WebKit's smooth jump may be in its last frame. It
+    // never fires one when it is stopped there.
+    if (Math.abs(top - getTop()) >= 1 || !isRunning(true)) scrollTo(top, pendingBehavior)
     lastScrollTop = getTop()
     measurer?.onScroll(true)
+    // Rows too far away until now didn't show their spacing, and it can have
+    // changed in the same render.
+    syncSpacing()
   }
 
   function schedulePostRenderScroll(
@@ -224,15 +245,30 @@ export function containerDriver(
     return Math.max(0, Math.min(maxScroll(isRoot), target))
   }
 
-  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
+  /** Where an element is in the scrolled content; see `trackSpacing()`. */
+  function measure(element: Element) {
+    const { top, height } = element.getBoundingClientRect()
+    const viewportTop = isRoot
+      ? 0
+      : scroller.getBoundingClientRect().top + (scroller.clientTop || 0)
+    return [
+      top - viewportTop + readTop(),
+      Math.abs(top) < EXACT_PX && height,
+      (element as HTMLElement).offsetHeight,
+    ] as const
+  }
+
+  const hooks = {
     // Negative while the viewport top is above the list, so the measurer can
     // tell scrolls there apart.
     getScrollOffset: () => (scrollOverride ?? getTop()) - containerOffset,
-    setScrollOffset(px) {
+    setScrollOffset(px: number) {
       if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
       else {
         // The DOM's end, not the list's: the reader can be in content after it.
         const nextTop = Math.max(0, Math.min(maxScroll(true), px + containerOffset))
+        // It counts from a scroll that still waits, and replaces that.
+        pendingScrollTop = scrollOverride = null
         scrollTo(nextTop)
         settleScroll(nextTop, true)
       }
@@ -240,7 +276,9 @@ export function containerDriver(
     getMaxScrollOffset: () => scroller.scrollHeight - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
     isPinnedToEnd: () => pinnedToEnd,
-    targetOffsetForIndex(index, align) {
+    isHidden,
+    isRunning,
+    targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign) {
       const top = targetOffsetForIndex(index, align)
       return top === null ? null : top - containerOffset
     },
@@ -249,20 +287,35 @@ export function containerDriver(
       lastLeading = NaN
       syncRange(true, true)
     },
-  })
+  }
+  const [spacing, listStart, syncSpacing] = trackSpacing(
+    container,
+    box,
+    layout,
+    hooks,
+    measure,
+    measureOffset,
+    syncSpacer,
+  )
+  const measurer = layout.bindMeasurer?.(events, hooks)
 
   function handleScroll(): void {
     scrollOverride = null
     const currentTop = getTop()
     direction = Math.sign(currentTop - lastScrollTop) || direction
-    updatePinEnd((lastScrollTop = currentTop))
+    updatePinEnd(currentTop)
+    lastScrollTop = currentTop
     measurer?.onScroll()
     syncRange(true, false, true)
   }
 
   function handleScrollEnd(): void {
-    ended()
+    if (!ended()) return
     updatePinEnd(getTop())
+    measurer?.onScrollEnd()
+    lastScrollTop = getTop()
+    // What the ResizeObserver still has to report isn't painted either.
+    syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     if (refreshOffset()) syncRange(true)
   }
 
@@ -277,39 +330,46 @@ export function containerDriver(
   }
 
   measureGeometry()
+  measureOffset()
   syncRange(false)
 
   function listen(add: boolean): void {
     const method = add ? "addEventListener" : "removeEventListener"
-    const passive = { passive: true }
-    events[method]("scroll", handleScroll, passive)
-    events[method]("scrollend", handleScrollEnd, passive)
-    events[method]("resize", handleResize, passive)
+    events[method]("scroll", handleScroll)
+    events[method]("scrollend", handleScrollEnd)
+    events[method]("resize", handleResize)
   }
 
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    boxSize = sizeOf(box)
     if (
       !isRoot &&
-      scroller !== container &&
+      scroller !== box &&
+      // A list that shows again goes back to its end.
+      !pinnedToEnd &&
       // Only a ResizeObserver passes entries; a window `resize` passes its event.
-      (entries as ResizeObserverEntry[] | undefined)?.every?.((e) => e.target === container) &&
+      (entries as ResizeObserverEntry[] | undefined)?.every?.((e) => e.target === box) &&
       scroller.scrollHeight > scroller.clientHeight
     ) {
-      return
+      return syncSpacing()
     }
     // An unsized `overflow: auto` ancestor stops counting as the scroller
-    // once it grows with its rows (#341). A measurer keeps its `scrollend`
-    // listener on the first scroller; its fallback timer ends deferred
-    // corrections instead.
+    // once it grows with its rows (#341).
     const next = resolveScroller(container, target)
     if (next !== scroller) {
       listen(false)
       bind(next)
       listen(true)
       resizeObserver?.observe(next)
+      measureOffset()
     }
     measureGeometry()
+    syncSpacing()
+    measureOffset()
+    // The reader may have scrolled up just now.
+    if (getTop() !== lastScrollTop) updatePinEnd(getTop())
+    if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
     syncRange(true, true)
   }
 
@@ -319,7 +379,7 @@ export function containerDriver(
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
       // The list's own size decides whether an ancestor counts as unsized.
-      resizeObserver.observe(container)
+      resizeObserver.observe(box)
     }
     signal?.addEventListener("abort", destroy, { once: true })
   }
@@ -333,7 +393,7 @@ export function containerDriver(
       !isRunning() &&
       (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
       // Nobody reads a hidden list.
-      container.checkVisibility?.() !== false
+      !isHidden()
     )
       return layout.range(top, top + viewportSize)
   }
@@ -347,7 +407,10 @@ export function containerDriver(
       // scroll without resizing any element, so no ResizeObserver fires (#521).
       // Runs once they rendered, before a scroll scheduled below.
       queueMicrotask(() => {
+        if (destroyed) return
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
+        // A scroll that waits goes to a row that isn't painted yet.
+        syncSpacing(scrollOverride === null ? start : undefined, true)
       })
     }
     if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
@@ -362,6 +425,7 @@ export function containerDriver(
     const align = scrollOptions?.align ?? "nearest"
     // Content above the list can change without a scroll or resize event.
     refreshOffset()
+    syncSpacing(start, true)
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {
       // The jump replaces a scroll still waiting for the render, such as the
@@ -373,8 +437,8 @@ export function containerDriver(
         behavior = "instant"
       }
       const smooth = scrollTo(nextTop, behavior)
-      updatePinEnd(nextTop, true)
       if (behavior !== "smooth") settleScroll(nextTop, false, behavior)
+      updatePinEnd(nextTop, clamped)
       measurer?.onScrollTo(clamped, align, smooth)
     }
     syncRange(true)
@@ -396,7 +460,7 @@ export function containerDriver(
     setLength,
     anchorRange,
     segments: (persistedIndices?: readonly number[]): NaosVirtualSegment[] =>
-      computeVirtualSegments(layout, start, end, persistedIndices),
+      computeVirtualSegments(layout, start, end, persistedIndices, spacing),
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
     unobserveRow: (element: Element) => measurer?.unobserve(element),
     scrollToIndex,

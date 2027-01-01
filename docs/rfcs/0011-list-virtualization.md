@@ -10,7 +10,7 @@ and no hybrid or searchable mode. This text is also wrong about
 Chromium and Firefox leave out the text of skipped rows. Parts 3 and 4 of RFC 0013
 have the reasons and numbers.
 
-As of 2.x, two parts of this text differ from the code:
+As of 2.x, three parts of this text differ from the code:
 
 * The virtual `<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements
   from phase 3 are gone. 2.0.0 removed them from `@naos-ui/primitives` (#589).
@@ -18,13 +18,16 @@ As of 2.x, two parts of this text differ from the code:
 * Numeric `virtual` options also accept module constants and imports, not only
   literals, and `role="feed"` and `<menu>` count as list containers. See
   [compiler limitations](../compiler-limitations.md#template-support).
+* The layouts no longer take `gap` and `padding`. The drivers measure the
+  spacing between rows instead.
 
 Date: 2026-12-04
 
 Since then, compiled lists keep the reader's place on their own when rows are
 added or removed above it. The author calls nothing, and `setLength(n, shift)`
-takes the number of rows instead of a boolean. The size limits rose to 3.6 kB
-and 5.1 kB for it ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
+takes the number of rows instead of a boolean. The size limits rose to 4.35 kB
+and 5.85 kB for this and for the measured spacing
+([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
 
 ## Summary
 

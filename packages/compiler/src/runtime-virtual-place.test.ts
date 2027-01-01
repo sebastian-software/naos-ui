@@ -67,6 +67,12 @@ beforeAll(async () => {
   // happy-dom has no layout.
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1e6)
+  // The first row, which shows where a list starts, moves up when the list scrolls.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return new DOMRect(0, -(this.parentElement?.scrollTop ?? 0))
+  })
 })
 
 afterAll(() => {

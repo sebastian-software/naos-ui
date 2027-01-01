@@ -195,7 +195,7 @@ export const ROW = 36
   it("leaves the check out of production builds", async () => {
     const list = { options: "size: nothing", prelude: `import { nothing } from "./sizes.js"` }
     expect(await mountErrors("WrongInProduction", list, "production")).toEqual([
-      "RangeError: Invalid options",
+      "RangeError: Invalid size",
     ])
   })
 

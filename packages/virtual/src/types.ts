@@ -1,11 +1,3 @@
-/** Options for `fixedLayout()` and `measuredLayout()`. */
-export type NaosVirtualLayoutOptions = {
-  /** Spacing between adjacent items in pixels. Defaults to `0`. */
-  gap?: number
-  /** Leading and trailing content padding in pixels. Defaults to `[0, 0]`. */
-  padding?: readonly [start: number, end: number]
-}
-
 /** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
 export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
@@ -18,6 +10,9 @@ export type NaosVirtualMeasureHooks = {
   getViewportSize(): number
   /** Whether an `anchor: "end"` list is at its end and stays there. */
   isPinnedToEnd(): boolean
+  isHidden(): boolean
+  /** Whether a smooth jump is on its way. Any other scroll would stop it. */
+  isRunning(): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
   /**
    * Row sizes changed. `deferredJump` is the part of the correction for rows
@@ -32,6 +27,8 @@ export type NaosVirtualRowMeasurer = {
   unobserve(element: Element): void
   /** Notifies the measurer of a scroll event, or (`true`) a deferred programmatic scroll that just landed. */
   onScroll(programmatic?: boolean): void
+  /** Applies the corrections that waited for the scroll to end. */
+  onScrollEnd(): void
   /** Called right after the driver issued the programmatic scroll for `scrollToIndex`. */
   onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void
   destroy(): void
@@ -54,13 +51,19 @@ export type NaosVirtualLayout = {
    * below it. Returns how far that item moved in pixels.
    */
   setLength(count: number, shift?: number, at?: number): number
+  /**
+   * Sets the spacing between adjacent items to what the driver found after a
+   * rendered one of `rowSize`, and returns how much further apart items start
+   * now. A fixed layout takes `rowSize` over, so its size may include the spacing.
+   */
+  setGap(px: number, rowSize: number): number
   /** Records a measured block size for `index` and returns the delta in pixels. */
   setSize(index: number, size: number): number
-  /** Block size of a single item (excluding gap) in pixels. */
+  /** Size of a single item in pixels, without the spacing around it. */
   size(index: number): number
-  /** Start offset of `index` in content coordinates. */
+  /** Start offset of `index`, counted from the start of the first item. */
   offset(index: number): number
-  /** Total content size including padding and inter-item gaps. */
+  /** Size from the start of the first item to the end of the last one. */
   total(): number
   /** Logical item index at content coordinate `px`. */
   findIndex(px: number): number

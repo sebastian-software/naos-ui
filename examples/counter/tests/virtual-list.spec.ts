@@ -509,7 +509,8 @@ for (const kind of ["container", "window", "scaled"] as const) {
       list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
       await wait(50)
       list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
-      await wait(50)
+      // Until its `scrollend`, too, which can come late.
+      await list.settle()
       const arrived = new Promise((resolve) =>
         list.events.addEventListener("scrollend", resolve, { once: true }),
       )
@@ -530,6 +531,37 @@ for (const kind of ["container", "window", "scaled"] as const) {
     expect(result.onTheWay).toBeGreaterThan(1000)
     expect(Math.abs(result.there)).toBeLessThanOrEqual(1)
     expect(Math.abs(result.later)).toBeLessThanOrEqual(1)
+  })
+
+  test(`a smooth jump that starts right after another scroll arrives (${kind})`, async ({
+    page,
+  }) => {
+    const maxScrollSize = kind === "scaled" ? 20_000 : undefined
+    for (const measured of [false, true]) {
+      for (const anchor of [undefined, "end"] as const) {
+        const handle = await driverList(page, kind, { anchor, maxScrollSize, measured })
+        await handle.evaluate(async (list, anchor) => {
+          const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+          list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
+          await wait(100)
+          list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
+          // The `scrollend` of the first scroll comes when this one runs already.
+          list.driver.scrollToIndex(anchor ? 2999 : 1500, {
+            align: anchor ?? "start",
+            behavior: "smooth",
+          })
+          await wait(100)
+          if (anchor) list.set([{ id: -1 }, ...list.items()])
+        }, anchor)
+        const missedBy = () =>
+          handle.evaluate(
+            (list, anchor) => Math.abs(anchor ? list.distanceToEnd() : list.rowTop(1500)),
+            anchor,
+          )
+        const name = `${measured ? "measured" : "fixed"}, ${anchor ? "end" : "row 1500"}`
+        await expect.poll(missedBy, name).toBeLessThanOrEqual(1)
+      }
+    }
   })
 
   test(`rows are held again after a smooth jump that stopped without a scrollend (${kind})`, async ({
@@ -974,4 +1006,291 @@ test("every virtual list of a component has its own ref", async ({ page }) => {
     await probe.locator("[data-action='details']").click()
     await expect(probe.locator("[data-list='details']")).toBeHidden()
   }
+})
+
+test("virtual list keeps rows in place when CSS puts margins between them", async ({ page }) => {
+  await page.goto("/")
+
+  const host = page.locator("#virtual-list-case demo-virtual-list")
+  const viewport = host.locator("ul[part='viewport']")
+  await expect.poll(() => viewport.locator("li[role='option']").count()).toBeGreaterThan(5)
+
+  await host.evaluate((el) => {
+    const style = document.createElement("style")
+    style.textContent = "ul li[role='option'] { margin-bottom: 8px }"
+    el.shadowRoot!.append(style)
+  })
+  // The list notices the new spacing once it scrolls: 100,000 rows of 40px + 8px.
+  await viewport.evaluate((el) => {
+    el.scrollTop = 200
+  })
+  await expect
+    .poll(() => viewport.evaluate((el) => el.scrollHeight))
+    .toBeGreaterThanOrEqual(100_000 * 48 - 8)
+
+  await host.locator("[data-jump='middle']").click()
+  const row = viewport.locator("li[data-row-id='50000']")
+  const offset = () =>
+    row.evaluate(
+      (el) => el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top,
+    )
+  // Centered in the 280px viewport.
+  await expect.poll(offset).toBeGreaterThan(80)
+  const before = await offset()
+  expect(before).toBeLessThan(160)
+
+  // Every 40px step moves the row by 40px.
+  for (let step = 1; step <= 4; step += 1) {
+    await viewport.evaluate((el) => {
+      el.scrollTop += 40
+    })
+    await expect.poll(offset).toBeCloseTo(before - step * 40, 0)
+  }
+})
+
+test("measured chat stays at its end when it shrinks and grows", async ({ page }) => {
+  await page.goto("/")
+
+  const feed = page.locator("#virtual-list-case demo-virtual-chat ul[part='feed']")
+  const belowEnd = () =>
+    feed.evaluate((el) => {
+      const last = el.querySelector("li[data-msg-id='127']")
+      return last ? el.scrollHeight - el.clientHeight - el.scrollTop : Number.NaN
+    })
+  await expect.poll(belowEnd).toBeLessThanOrEqual(1)
+
+  // The keyboard opens and closes.
+  for (const height of ["140px", "300px"]) {
+    await feed.evaluate((el, next) => {
+      el.style.height = next
+    }, height)
+    await expect.poll(belowEnd).toBeLessThanOrEqual(1)
+  }
+
+  // A reader who scrolled up keeps their place.
+  await feed.evaluate((el) => {
+    el.scrollTop -= 600
+  })
+  await page.waitForTimeout(300)
+  const scrollTop = await feed.evaluate((el) => el.scrollTop)
+  await feed.evaluate((el) => {
+    el.style.height = "140px"
+  })
+  await page.waitForTimeout(300)
+  expect(await feed.evaluate((el) => el.scrollTop)).toBeCloseTo(scrollTop, 0)
+})
+
+type PinnedList = {
+  driver: "containerDriver" | "scaledContainerDriver" | "windowDriver"
+  /** The page scrolls instead of a scroller of 600px. */
+  onPage?: boolean
+  /** Row heights: what the list is told, and what they are. */
+  size?: number
+  estimate?: number
+  rowHeight: number
+  /** Row counts, one after the other. */
+  counts: number[]
+}
+
+/** Renders a list that is pinned to its end, in a scroller of 600px or on the page. */
+async function growPinnedList(page: Page, options: PinnedList) {
+  await page.goto("/")
+  return page.evaluate(async ({ driver: kind, onPage, size, estimate, rowHeight, counts }) => {
+    const path = "/@id/@naos-ui/virtual"
+    const { fixedLayout, measuredLayout, syncSpacer, ...drivers } = (await import(
+      /* @vite-ignore */ path
+    )) as typeof import("@naos-ui/virtual")
+    const isWindow = onPage || kind === "windowDriver"
+    const view = document.createElement("div")
+    if (!isWindow) view.style.cssText = "height:600px;overflow:auto"
+    const list = document.createElement("ul")
+    list.style.cssText = "margin:0;padding:0;list-style:none"
+    view.append(list)
+    document.body.style.margin = "0"
+    document.body.replaceChildren(view)
+
+    let count = 0
+    let renders = 0
+    const rows = new Map<number, HTMLElement>()
+    const render = () => {
+      renders += 1
+      // Without a limit, a failing list would block this page.
+      if (renders > 200) return
+      driver.setLength(count)
+      const nodes: HTMLElement[] = []
+      for (const segment of driver.segments()) {
+        if (segment.kind === "spacer") {
+          nodes.push(syncSpacer(list, undefined, segment.size))
+          continue
+        }
+        for (let i = segment.start; i < segment.end; i += 1) {
+          let row = rows.get(i)
+          if (!row) {
+            row = document.createElement("li")
+            row.style.height = `${rowHeight}px`
+            rows.set(i, row)
+          }
+          nodes.push(row)
+        }
+      }
+      for (const [i, row] of rows) {
+        if (nodes.includes(row)) continue
+        driver.unobserveRow(row)
+        rows.delete(i)
+      }
+      list.replaceChildren(...nodes)
+      if (estimate) for (const [i, row] of rows) driver.observeRow(row, i)
+    }
+    const driver = drivers[kind](list, {
+      layout: estimate ? measuredLayout(estimate) : fixedLayout(size!),
+      anchor: "end",
+      ...(onPage ? { scroller: document.scrollingElement as HTMLElement } : {}),
+      onRange: () => queueMicrotask(render),
+    })
+
+    let mostRenders = 0
+    let mostBelow = -Infinity
+    for (const next of counts) {
+      count = next
+      renders = 0
+      render()
+      for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame)
+      const end = isWindow ? innerHeight : view.getBoundingClientRect().bottom
+      const last = rows.get(count - 1)?.getBoundingClientRect().bottom ?? Infinity
+      mostRenders = Math.max(mostRenders, renders)
+      mostBelow = Math.max(mostBelow, last - end)
+    }
+    driver.destroy()
+    // `Infinity` when the last row isn't rendered.
+    return { mostRenders, mostBelow: String(Math.round(mostBelow)) }
+  }, options)
+}
+
+// Firefox rounds positions this far down, so the list ends up a pixel off. That
+// used to render forever and block the page.
+for (const [name, options] of [
+  ["starts with more rows than a scroller holds", { size: 120, rowHeight: 120, counts: [160_000] }],
+  ["grows past what a scroller holds", { size: 120, rowHeight: 120, counts: [1000, 160_000] }],
+  ["starts with rows below their estimate", { estimate: 72, rowHeight: 24, counts: [400_000] }],
+] as const) {
+  test(`a list pinned to its end ${name}`, async ({ page }) => {
+    const { mostRenders, mostBelow } = await growPinnedList(page, {
+      driver: "scaledContainerDriver",
+      ...options,
+      counts: [...options.counts],
+    })
+    expect(mostRenders).toBeLessThan(20)
+    expect(Math.abs(Number(mostBelow))).toBeLessThanOrEqual(1)
+  })
+}
+
+test("a reader can scroll to the content below a chat on the page", async ({ page }) => {
+  await page.goto("/")
+  await page.setViewportSize({ width: 800, height: 600 })
+  await mountPageProbe(page, { chat: 1000, start: 999 })
+  const step = (action: "scroll on" | "bottom" | "new row" | "wait") =>
+    page.evaluate(async (action) => {
+      const holder = document.querySelector("#holder")!
+      const probe = holder.querySelector("demo-virtual-page-jump-probe") as PageProbe
+      let footer = document.querySelector("footer.below")
+      if (!footer) {
+        footer = Object.assign(document.createElement("footer"), { className: "below" })
+        footer.setAttribute("style", "display:block;height:900px")
+        document.body.replaceChildren(holder, footer)
+      }
+      if (action === "scroll on") scrollBy({ top: 120, behavior: "instant" })
+      if (action === "bottom") scrollTo({ top: 1e6, behavior: "instant" })
+      if (action === "new row") probe.chat = [...probe.chat, probe.chat.length]
+      for (let i = 0; i < 4; i += 1) await new Promise(requestAnimationFrame)
+      const { top, bottom } = footer.getBoundingClientRect()
+      return { top: Math.round(top), toBottom: Math.round(bottom - innerHeight) }
+    }, action)
+
+  expect(await step("wait")).toMatchObject({ top: 600 })
+  // The list renders again on the way, and would go back to its end.
+  for (const top of [480, 360, 240]) expect(await step("scroll on")).toMatchObject({ top })
+  await page.setViewportSize({ width: 800, height: 500 })
+  expect(await step("wait")).toMatchObject({ top: 240 })
+
+  expect(await step("bottom")).toMatchObject({ toBottom: 0 })
+  for (const height of [400, 800, 600]) {
+    await page.setViewportSize({ width: 800, height })
+    expect(await step("wait"), `${height}px high`).toMatchObject({ toBottom: 0 })
+  }
+  expect(await step("new row")).toMatchObject({ toBottom: 0 })
+})
+
+test("a chat keeps following when it grows past the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 })
+  for (const [driver, onPage] of [
+    ["containerDriver", false],
+    ["containerDriver", true],
+    ["scaledContainerDriver", false],
+    ["scaledContainerDriver", true],
+    ["windowDriver", true],
+  ] as const) {
+    for (const counts of [Array.from({ length: 30 }, (_, i) => i + 3), [1000, 1001]]) {
+      const options = { driver, onPage, estimate: 72, rowHeight: 24, counts }
+      const { mostBelow } = await growPinnedList(page, options)
+      const name = `${driver}${onPage ? " on the page" : ""}, from ${counts[0]} rows`
+      expect(mostBelow, name).toBe("0")
+    }
+  }
+})
+
+test.describe("on a display with a fractional scale", () => {
+  test.use({ deviceScaleFactor: 1.25 })
+
+  // Firefox rounds the height of spacers this large.
+  test("a list with a million rows and margins jumps to the right row", async ({ page }) => {
+    await page.goto("/")
+    const offsets = await page.evaluate(async () => {
+      const path = "/@id/@naos-ui/virtual"
+      const { fixedLayout, scaledContainerDriver, syncSpacer } = (await import(
+        /* @vite-ignore */ path
+      )) as typeof import("@naos-ui/virtual")
+      const list = document.createElement("ul")
+      list.style.cssText = "height:400px;overflow:auto;margin:0;padding:0;list-style:none"
+      document.body.append(list)
+
+      const rows = (start: number, end: number) =>
+        Array.from({ length: end - start }, (_, i) => {
+          const row = document.createElement("li")
+          row.style.cssText = "height:40px;margin-bottom:8px"
+          row.id = `row-${start + i}`
+          return row
+        })
+      const render = () => {
+        driver.setLength(1_000_000)
+        const nodes = driver
+          .segments()
+          .flatMap((segment) =>
+            segment.kind === "spacer"
+              ? [syncSpacer(list, undefined, segment.size)]
+              : rows(segment.start, segment.end),
+          )
+        list.replaceChildren(...nodes)
+      }
+      const driver = scaledContainerDriver(list, {
+        layout: fixedLayout(40),
+        onRange: () => queueMicrotask(render),
+        scroller: "self",
+      })
+      render()
+
+      const result: number[] = []
+      for (const index of [500_000, 123_457, 900_000]) {
+        driver.scrollToIndex(index, { align: "start" })
+        for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame)
+        const row = document.querySelector(`#row-${index}`)
+        const top = list.getBoundingClientRect().top
+        result.push(row ? Math.abs(row.getBoundingClientRect().top - top) : Number.NaN)
+      }
+      driver.destroy()
+      list.remove()
+      return result
+    })
+    // Browsers round positions this far down to a fraction of a pixel.
+    expect(offsets.filter((offset) => !(offset < 1))).toEqual([])
+  })
 })

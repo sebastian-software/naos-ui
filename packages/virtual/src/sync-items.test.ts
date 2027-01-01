@@ -245,7 +245,8 @@ describe("syncItems", () => {
 
 describe("layouts that move rows in setLength", () => {
   it("returns how far fixed rows moved", () => {
-    const layout = fixedLayout(30, { gap: 10 })
+    const layout = fixedLayout(30)
+    layout.setGap(10, 30)
     layout.setLength(100)
     expect(layout.setLength(115, 5)).toBe(200)
     expect(layout.setLength(108, -7)).toBe(-280)
@@ -344,10 +345,13 @@ function setup(
     if (scroll.behavior === "smooth" || (scroll.behavior === "auto" && options.css)) return
     state.pos = Math.max(0, Math.min(state.limit, Math.round(scroll.top ?? scroll.left ?? 0)))
   }
-  const domTotal = (): number => Math.min(layout.total(), options.maxScrollSize ?? Infinity)
+  const isScaled = kind === "scaled" || kind === "horizontal"
+  const domTotal = (): number =>
+    Math.min(layout.total(), (isScaled && options.maxScrollSize) || Infinity)
   const scroller = {
     nodeType: 1,
     style: {},
+    children: [],
     clientHeight: 400,
     clientWidth: 400,
     get scrollHeight() {
@@ -389,8 +393,9 @@ function setup(
     : {
         nodeType: 1,
         style: {},
+        children: [],
         parentNode: scroller,
-        ownerDocument: { defaultView: win, documentElement: { style: {} } },
+        ownerDocument: { defaultView: win, documentElement: scroller },
         getAttribute: () => null,
         checkVisibility: () => !state.hidden,
         getBoundingClientRect: () => ({ top: state.hidden ? 0 : state.header - state.pos }),
@@ -399,7 +404,7 @@ function setup(
   const element = scroller as unknown as HTMLElement
   let driver: NaosVirtualDriver<HTMLElement | Window>
   if (kind === "window") driver = windowDriver(container, common)
-  else if (kind === "scaled" || kind === "horizontal")
+  else if (isScaled)
     driver = scaledContainerDriver(container, {
       ...common,
       axis: kind === "horizontal" ? "horizontal" : "vertical",
@@ -731,6 +736,7 @@ describe("keeping the reader's place", () => {
         await prepend()
         expect(view.scrolls).toHaveLength(1)
         view.scrollTo(410)
+        view.dispatch("scrollend")
         await jump()
         view.scrollTo(500)
         view.dispatch("scrollend")
@@ -853,6 +859,7 @@ describe("keeping the reader's place", () => {
       view.set(range(0, 100))
       await settle()
       view.scrollTo(1000)
+      view.dispatch("scrollend")
       view.driver.scrollToIndex(99, { align: "end", behavior: "smooth" })
       const target = view.scrolls.at(-1)!.top!
       view.set(range(0, 120))

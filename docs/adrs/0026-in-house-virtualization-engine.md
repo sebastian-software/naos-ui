@@ -39,14 +39,16 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 3.6 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 5.1 kB min+gzip**, enforced by the same check.
+     **≤ 4.35 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 5.85 kB min+gzip**, enforced by the same check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
-     place when rows change above it.
+     place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
+     measure spacing (see the second addendum).
 4. **Explicit static authoring over implicit magic:**
    - Authors own scroller layout and `overflow` in CSS; the driver only sets
      `overflow-anchor: none`.
-   - The compiler does not infer `size` from CSS rules.
+   - The compiler does not infer `size` from CSS rules. The drivers do measure
+     the spacing between rendered rows, see the second addendum.
    - Table/grid `aria-rowindex` counts static header rows in the same template
      and uses explicit `headerRows` when headers live outside the template.
    - Focus persistence uses `container.getRootNode().activeElement` (key-based,
@@ -80,7 +82,7 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
   `docs/npm-publishing.md`) as a foundation package.
 - Naos owns correctness across Chromium, Firefox, and WebKit, which requires
   real-browser Playwright tests alongside pure mathematical unit/property tests.
-- CI enforces the min+gzip ceilings on every change so accidental bloat is
+- CI enforces both min+gzip ceilings on every change so accidental bloat is
   caught immediately.
 
 ## Addendum (December 2026): No `/internal` Entry
@@ -95,6 +97,38 @@ The hybrid mode with `content-visibility: auto`, which the alternatives above
 kept in reserve, won't be built. Part 4 of
 [RFC 0013](../rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md) has
 the reasons.
+
+## Addendum (2026-12-31): Drivers Measure The Spacing Between Rows
+
+`size` is the height of one row, and authors give it in the template. The space
+between rows comes from CSS: margins, `gap`, or the default `border-spacing` of
+a table. The engine ignored it, so jumps landed beside their row and rows
+shifted on screen while the reader scrolled.
+
+The drivers now read where the rendered rows are and pass the distance between
+them to the layout. This fits the rule that the compiler does not infer `size`
+from CSS: nobody interprets CSS rules, the driver measures their result, as it
+already did for the start of the list and for rows with an `estimate`. It reads
+after the first render, on a resize, when a scroll ends, and after a scroll of
+its own, but not on every `scroll` event. Chromium ends a scroll after each step
+of a mouse wheel, so there the driver measures after each step.
+
+What CSS puts next to a spacer can differ from what it puts between two rows:
+margins collapse, `li + li` doesn't match, and a `gap` counts on both sides. If
+the distance between rows is new, the driver puts two spacers between two of
+them, reads where everything is, and removes the spacers again, all before the
+browser paints. The rows keep their places in the DOM. Nothing has to be
+remembered from earlier renders, so it works at any scroll position. A list
+without spacing doesn't get this far.
+
+A `gap` option was the alternative. It would repeat a number from the
+stylesheet, and it could not follow a theme or a media query. The `gap` and
+`padding` options of `fixedLayout()` and `measuredLayout()` are gone for the same
+reason.
+
+Together with keeping `anchor: "end"` lists at their end on a resize, this adds
+about 0.7 kB. The budgets went from 3.6 kB to 4.35 kB and from 5.1 kB to
+5.85 kB.
 
 ## Related Milestones
 
