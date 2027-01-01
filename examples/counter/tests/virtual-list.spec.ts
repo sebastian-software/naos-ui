@@ -491,6 +491,8 @@ for (const kind of ["container", "window", "scaled"] as const) {
           const ids = Array.from({ length: 5 }, (_, i) => ({ id: -5 * added + i }))
           list.set([...ids, ...list.items()])
           end = Boolean(await Promise.race([arrived, wait(40)]))
+          // The jump can be there before its rows are.
+          await new Promise((resolve) => requestAnimationFrame(resolve))
         }
         await wait(50)
         return { startedAt, index: list.firstIndex() }
