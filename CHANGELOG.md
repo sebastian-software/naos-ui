@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.2.0...naos-ui-v2.2.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update OXC to 0.165.1 and refresh the lockfiles ([#675](https://github.com/sebastian-software/naos-ui/issues/675)) ([36dc712](https://github.com/sebastian-software/naos-ui/commit/36dc712e421d66ccf4daa148be24d870e6e56cd4))
+* **primitives:** describe a popover only by a plain message ([#669](https://github.com/sebastian-software/naos-ui/issues/669)) ([a0ec4ee](https://github.com/sebastian-software/naos-ui/commit/a0ec4ee96d128fdf4ed0374249376400844af2cd))
+* **primitives:** keep the hover card open while the pointer moves onto it ([#667](https://github.com/sebastian-software/naos-ui/issues/667)) ([86811a2](https://github.com/sebastian-software/naos-ui/commit/86811a2543ada4e319e7235a3d82231359818c54)), refs [#657](https://github.com/sebastian-software/naos-ui/issues/657)
+* **primitives:** return focus to the trigger when an overlay closes around it ([#668](https://github.com/sebastian-software/naos-ui/issues/668)) ([22a14ca](https://github.com/sebastian-software/naos-ui/commit/22a14ca780f0e4767dbffe85d9efad5d2f9563e4))
+* **primitives:** show the highlighted menu item in forced colors ([#670](https://github.com/sebastian-software/naos-ui/issues/670)) ([9a8ca0d](https://github.com/sebastian-software/naos-ui/commit/9a8ca0d0a7e0398b02106ff20e9d0ada8e153461)), refs [#662](https://github.com/sebastian-software/naos-ui/issues/662)
+* **site:** dock the header at the top edge on iOS ([#674](https://github.com/sebastian-software/naos-ui/issues/674)) ([4c0befc](https://github.com/sebastian-software/naos-ui/commit/4c0befc283edcb278341c3f153a0143b9619f08e))
+* **virtual:** let smooth jumps to the end of a list arrive and stay there ([#672](https://github.com/sebastian-software/naos-ui/issues/672)) ([276c067](https://github.com/sebastian-software/naos-ui/commit/276c067b47b0f8270b30d9da305dc74dd7e1f883))
+
 ## [2.2.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.1.1...naos-ui-v2.2.0) (2027-01-01)
 
 
