@@ -14,7 +14,7 @@ const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
  * the builds from nodejs.org on macOS too, measure more than Homebrew's.
  */
 export const FIXED_PATH_MAX_GZIP_BYTES = 4915
-export const MEASURED_PATH_MAX_GZIP_BYTES = 6451
+export const MEASURED_PATH_MAX_GZIP_BYTES = 6553
 
 /** Each list of exports is what generated code imports for that kind of list. */
 async function measureEntry(exportsList, budgetBytes) {

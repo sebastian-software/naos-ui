@@ -11,8 +11,11 @@ export type NaosVirtualMeasureHooks = {
   /** Whether an `anchor: "end"` list is at its end and stays there. */
   isPinnedToEnd(): boolean
   isHidden(): boolean
-  /** Whether a smooth jump is on its way. Any other scroll would stop it. */
-  isRunning(): boolean
+  /**
+   * Whether a smooth jump is on its way. Any other scroll would stop it. With
+   * `untilEnd`, it is until its `scrollend`, unless the reader turns back.
+   */
+  isRunning(untilEnd?: boolean): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
   /**
    * Row sizes changed. `deferredJump` is the part of the correction for rows
