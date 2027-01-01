@@ -92,7 +92,7 @@ describe("@naos-ui/primitives build output", () => {
     }
     expect(presence).toContain('"naos-motion-presence-spring-snappy"')
     expect(dialog).not.toContain('style: "--naos-presence-motion-duration')
-    expect(dropdown).toContain('from "./internal/behavior/disclosure.js"')
+    expect(dropdown).toContain('from "./internal/behavior/dropdown.js"')
     expect(hoverCardComponent).toContain('from "./internal/behavior/presence.js"')
     expect(hoverCardComponent).toContain("getNaosPresenceMotionAttributes")
     expect(popover).toContain('from "./internal/behavior/native-popover.js"')
@@ -175,12 +175,10 @@ describe("@naos-ui/primitives build output", () => {
   })
 
   it("maps common DOM listener attribute names in package output", () => {
-    const dropdown = readFileSync(join(distRoot, "dropdown.mjs"), "utf8")
     const dialog = readFileSync(join(distRoot, "dialog.mjs"), "utf8")
 
     // Handlers without an invocation-signal parameter install plain listeners.
-    expect(dropdown).toContain('.addEventListener("keydown", ')
-    expect(dropdown).not.toContain('"key-down"')
+    expect(dialog).toContain('.addEventListener("keydown", ')
     expect(dialog).toContain('.addEventListener("beforetoggle", ')
     expect(dialog).not.toContain('"key-down"')
   })

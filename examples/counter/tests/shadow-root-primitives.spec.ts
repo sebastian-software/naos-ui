@@ -173,10 +173,50 @@ for (const mode of mountModes) {
       await expect(root).toHaveAttribute("data-state", "open")
       await page.keyboard.press("Escape")
       await expect(root).toHaveAttribute("data-state", "closed")
+      // Escape from a control in the panel, which is about to be hidden (#659).
+      await trigger.click()
+      await expect(root).toHaveAttribute("data-state", "open")
+      await host.locator("#inside").focus()
+      await page.keyboard.press("Escape")
+      await expect(root).toHaveAttribute("data-state", "closed")
+      await expect(trigger).toBeFocused()
       await trigger.click()
       await expect(root).toHaveAttribute("data-state", "open")
       await host.locator("#outside").click()
       await expect(root).toHaveAttribute("data-state", "closed")
+    })
+
+    test("Escape closes the innermost of nested dropdowns and the popover around them (#659)", async ({
+      page,
+    }) => {
+      const host = await mountPrimitives(
+        page,
+        mode,
+        `<naos-popover id="popover">
+           <naos-dropdown id="outer" label="Outer">
+             <naos-dropdown id="inner" label="Inner"><button id="inside">Inside</button></naos-dropdown>
+           </naos-dropdown>
+         </naos-popover>`,
+      )
+      const popover = host.locator("#popover [aria-haspopup='dialog']")
+      const outer = host.locator("#outer [part~='trigger']").first()
+      const inner = host.locator("#inner [part~='trigger']")
+      await popover.click()
+      await outer.click()
+      await inner.click()
+      await host.locator("#inside").focus()
+      for (const [closed, open] of [
+        [inner, outer],
+        [outer, popover],
+      ] as const) {
+        await page.keyboard.press("Escape")
+        await expect(closed).toHaveAttribute("aria-expanded", "false")
+        await expect(closed).toBeFocused()
+        await expect(open).toHaveAttribute("aria-expanded", "true")
+      }
+      await page.keyboard.press("Escape")
+      await expect(popover).toHaveAttribute("aria-expanded", "false")
+      await expect(popover).toBeFocused()
     })
 
     for (const tag of ["naos-menu", "naos-context-menu"]) {

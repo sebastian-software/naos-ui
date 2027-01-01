@@ -4,6 +4,8 @@ export type OverlayDismissReason = "escape-key" | "focus-out" | "outside-press"
 
 export type OverlayLayer = {
   element: HTMLElement
+  /** The element that shows the content, visible while the overlay is. */
+  surface: HTMLElement
   doc: Document
   modal: boolean
   /** Element to trap Tab focus inside when `modal` is true. */
@@ -39,6 +41,18 @@ const focusableSelector = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ")
 
+/**
+ * The layers open in `doc`, innermost last. Something around an overlay can
+ * hide it without closing it, such as a closed native dialog. Until it's back
+ * on the page, it must not take keys, presses or focus (#659).
+ */
+function visibleLayers(doc: Document): OverlayLayer[] {
+  return openLayers.filter(
+    (layer) =>
+      layer.doc === doc && layer.surface.checkVisibility?.({ visibilityProperty: true }) !== false,
+  )
+}
+
 function drillActiveElement(root: Document | ShadowRoot): Element | null {
   let active = root.activeElement
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
@@ -73,6 +87,19 @@ export function resolveLayerActiveElement(
     if (active && active !== element) return active
   }
   return drillActiveElement(element.ownerDocument)
+}
+
+/**
+ * Whether focus is inside `container`, slots and shadow roots included. An
+ * overlay checks it before it hides its content, which would lose that focus.
+ * `:focus-within` also sees content forwarded through a closed shadow root, but
+ * doesn't match while the window is in the background.
+ */
+export function hasFocusInside(element: HTMLElement, container: HTMLElement): boolean {
+  return (
+    container.matches(":focus-within") ||
+    isInFlatTree(resolveLayerActiveElement(element, container), container)
+  )
 }
 
 function isClosedPopover(element: HTMLElement): boolean {
@@ -260,7 +287,7 @@ function handlePointerDown(
   allowDefer = true,
 ): void {
   if (handledPointerEvents.has(event)) return
-  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  const docLayers = visibleLayers(doc)
   if (docLayers.length === 0) return
 
   // If the event is descending into an inner enclosing shadow root of any open
@@ -305,7 +332,7 @@ function handleFocusIn(doc: Document, event: FocusEvent): void {
   if (handledFocusEvents.has(event)) return
   handledFocusEvents.add(event)
 
-  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  const docLayers = visibleLayers(doc)
   if (docLayers.length === 0) return
 
   const target = (event.composedPath()[0] as Node | undefined) ?? (event.target as Node | null)
@@ -383,7 +410,7 @@ function attachDocumentListeners(doc: Document): VoidFunction {
     "keydown",
     (event) => {
       if (event.defaultPrevented || event.isComposing) return
-      const docLayers = openLayers.filter((layer) => layer.doc === doc)
+      const docLayers = visibleLayers(doc)
       if (docLayers.length === 0) return
 
       if (event.key === "Escape") {
@@ -437,11 +464,14 @@ function detachDocumentListeners(doc: Document): void {
   }
 }
 
-/** Registers an open overlay on the shared ordered layer stack. */
+/**
+ * Registers an open overlay on top of the shared ordered layer stack. Overlays
+ * inside it that opened first move up with it and stay above it.
+ */
 export function registerOverlayLayer(layer: OverlayLayer): VoidFunction {
-  const existing = openLayers.indexOf(layer)
-  if (existing !== -1) openLayers.splice(existing, 1)
-  openLayers.push(layer)
+  const inside = openLayers.filter((other) => isInFlatTree(other.element, layer.element))
+  for (const entry of inside) openLayers.splice(openLayers.indexOf(entry), 1)
+  openLayers.push(layer, ...inside.filter((entry) => entry !== layer))
   const stopDoc = attachDocumentListeners(layer.doc)
   const stopShadows = enclosingShadowRoots(layer.element).map((root) =>
     attachShadowListeners(root, layer.doc),

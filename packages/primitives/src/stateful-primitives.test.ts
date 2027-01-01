@@ -99,34 +99,33 @@ describe("naos-dropdown outside-press handling", () => {
       addListener.mock.calls
         .filter(([type]) => type === "pointerdown")
         .map(([, , options]) => (options as AddEventListenerOptions).signal)
-    const activePointerdownListeners = () =>
-      pointerdownSignals().filter((signal) => signal && !signal.aborted).length
+    const isListening = () => pointerdownSignals().some((signal) => signal && !signal.aborted)
 
     const component = await mount("naos-dropdown")
     expect(pointerdownSignals()).toHaveLength(0)
 
     const trigger = component.queryPart<HTMLButtonElement>("trigger")!
-    // Open and close 5 times (10 clicks): never leaks active listeners.
+    // Open and close 5 times (10 clicks): never leaks a listener.
     for (let index = 0; index < 10; index += 1) {
       trigger.click()
       await flush()
-      expect(activePointerdownListeners()).toBe(index % 2 === 0 ? 1 : 0)
+      expect(isListening()).toBe(index % 2 === 0)
     }
-    expect(activePointerdownListeners()).toBe(0)
+    expect(isListening()).toBe(false)
 
-    // Leave open, then move: the previous connection's listener is aborted and
-    // replaced by one active listener for the new connection.
+    // Leave open, then move: the previous connection's listeners are aborted and
+    // replaced by new ones.
     trigger.click()
     await flush()
-    expect(activePointerdownListeners()).toBe(1)
+    expect(isListening()).toBe(true)
     const beforeMove = pointerdownSignals().at(-1)
 
     await move(component.element)
     expect(beforeMove?.aborted).toBe(true)
-    expect(activePointerdownListeners()).toBe(1)
+    expect(isListening()).toBe(true)
 
     component.unmount()
-    expect(activePointerdownListeners()).toBe(0)
+    expect(isListening()).toBe(false)
   })
 
   it("closes on an outside press and refocuses the trigger", async () => {

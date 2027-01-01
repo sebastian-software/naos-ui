@@ -1,5 +1,6 @@
 import {
   closeDescendantLayers,
+  hasFocusInside,
   isInsideClosingAncestor,
   nextTabbable,
   registerOverlayLayer,
@@ -70,6 +71,7 @@ export function bindNativePopover({
 
   const layer: OverlayLayer = {
     element,
+    surface: positioner,
     doc: element.ownerDocument,
     modal,
     focusContainer: content,
@@ -193,7 +195,8 @@ export function bindNativePopover({
       }
     }
 
-    if (notify) onOpen(next)
+    // A close or focus listener may have switched it back by now.
+    if (notify && open === next) onOpen(next)
     return open
   }
 
@@ -213,7 +216,10 @@ export function bindNativePopover({
     },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
-      return setOpen(next, "programmatic", false)
+      const returnFocus = open && !next && hasFocusInside(element, content)
+      setOpen(next, "programmatic", false)
+      if (returnFocus && !open) trigger.focus()
+      return open
     },
     syncModal(next: boolean) {
       modal = next
