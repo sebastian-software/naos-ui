@@ -124,23 +124,40 @@ export function restoreNativeDialogFocus(dialog: HTMLDialogElement, trigger: HTM
 
 const interactive =
   "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable], audio[controls], video[controls]"
-const describedSlots = new WeakMap<HTMLSlotElement, (described: boolean) => void>()
+
+/** Whether `element` or anything it renders is interactive, through slots and shadow roots. */
+function isInteractive(element: Element): boolean {
+  if (element.matches(interactive)) return true
+  const forwarded = element instanceof HTMLSlotElement && element.assignedNodes().length > 0
+  const children = forwarded ? element.assignedElements() : (element.shadowRoot ?? element).children
+  return Array.from(children).some(isInteractive)
+}
+
+const watchedSlots = new WeakSet<HTMLSlotElement>()
 
 /**
- * Reports whether the dialog body can serve as its accessible description,
- * now and whenever the body changes. A short message can, but a form or other
- * interactive content would be read out as one long string (#347).
+ * Keeps `aria-describedby` on a dialog or popover only while its body can serve
+ * as the description. A short message can, but a form or other interactive
+ * content would be read out as one long string (#347).
+ *
+ * The body is checked when its slot changes, and again right before `surface`
+ * shows: a change deeper in the content fires no `slotchange`, and a screen
+ * reader takes the description as soon as focus moves in (#660). Call it on
+ * each connection, before anything opens.
  */
-export function watchNativeDialogDescription(
-  slot: HTMLSlotElement,
-  report: (described: boolean) => void,
+export function watchDialogDescription(
+  root: ParentNode,
+  dialog: HTMLElement,
+  surface: HTMLElement = dialog,
 ) {
-  const check = () =>
-    !slot
-      .assignedElements({ flatten: true })
-      .some((element) => element.matches(interactive) || element.querySelector(interactive))
-  if (!describedSlots.has(slot))
-    slot.addEventListener("slotchange", () => describedSlots.get(slot)?.(check()))
-  describedSlots.set(slot, report)
-  report(check())
+  const slot = root.querySelector<HTMLSlotElement>("#description > slot")!
+  const check = () => {
+    if (isInteractive(slot)) dialog.removeAttribute("aria-describedby")
+    else dialog.setAttribute("aria-describedby", "description")
+  }
+  check()
+  if (watchedSlots.has(slot)) return
+  watchedSlots.add(slot)
+  slot.addEventListener("slotchange", check)
+  surface.addEventListener("beforetoggle", check)
 }

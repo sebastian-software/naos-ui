@@ -66,6 +66,101 @@ test("a dialog is described by a plain message, not by a form (#347)", async ({ 
   )
 })
 
+test("a popover is described by a plain message, not by a form (#660)", async ({ page }) => {
+  await page.evaluate(() => {
+    const message = document.createElement("naos-popover")
+    message.id = "message-popover"
+    message.innerHTML = "<p>Only people in your team can see this.</p>"
+    const form = document.createElement("naos-popover")
+    form.id = "form-popover"
+    form.innerHTML = "<label>Owner <input /></label>"
+    document.body.append(message, form)
+  })
+  const message = page.locator("#message-popover [role='dialog']")
+  const form = page.locator("#form-popover [role='dialog']")
+  await expect(message).toHaveAttribute("aria-describedby", "description")
+  await expect(form).not.toHaveAttribute("aria-describedby", /.*/)
+  await page.locator("#form-popover").evaluate((element) => {
+    element.innerHTML = "Just text now."
+  })
+  await expect(form).toHaveAttribute("aria-describedby", "description")
+})
+
+for (const tag of ["naos-popover", "naos-dialog"]) {
+  test(`${tag} looks at its content again before focus moves in (#660)`, async ({ page }) => {
+    await page.evaluate((tag) => {
+      const overlay = document.createElement(tag)
+      overlay.id = "late-form"
+      overlay.toggleAttribute("modal", true)
+      overlay.innerHTML = `<div id="late-body">Loading</div>`
+      document.body.append(overlay)
+    }, tag)
+    const described = page.locator("#late-form [aria-describedby='description']")
+    await expect(described).toHaveCount(1)
+    const describedOnFocus = await page.locator("#late-form").evaluate((overlay) => {
+      // The slotted element stays the same, so there is no `slotchange`.
+      document.getElementById("late-body")!.innerHTML = "<label>Name <input /></label>"
+      const root = overlay.shadowRoot!
+      const onFocus: boolean[] = []
+      const content = root.querySelector("dialog, [role='dialog']")!
+      content.addEventListener("focusin", () => {
+        onFocus.push(content.hasAttribute("aria-describedby"))
+      })
+      root.querySelector<HTMLElement>("[aria-haspopup='dialog']")!.click()
+      return onFocus
+    })
+    expect(describedOnFocus[0]).toBe(false)
+    await expect(page.locator("#late-form input")).toBeVisible()
+    await expect(described).toHaveCount(0)
+  })
+
+  test(`${tag} that starts open has no form as its description (#660)`, async ({ page }) => {
+    const describedOnFocus = await page.evaluate((tag) => {
+      const onFocus: boolean[] = []
+      const overlay = document.createElement(tag)
+      overlay.toggleAttribute("modal", true)
+      overlay.toggleAttribute("open", true)
+      overlay.innerHTML = "<label>Name <input /></label>"
+      document.addEventListener("focusin", () => {
+        const content = overlay.shadowRoot!.querySelector("dialog, [role='dialog']")!
+        onFocus.push(content.hasAttribute("aria-describedby"))
+      })
+      document.body.append(overlay)
+      return onFocus
+    }, tag)
+    expect(describedOnFocus[0]).toBe(false)
+  })
+}
+
+for (const tag of ["naos-popover", "naos-dialog"]) {
+  test(`${tag} finds a form that another component forwards to it (#660)`, async ({ page }) => {
+    const described = await page.evaluate(async (tag) => {
+      const describedBy = (markup: string, content: string) => {
+        const wrapper = document.createElement("div")
+        wrapper.innerHTML = content
+        const root = wrapper.attachShadow({ mode: "open" })
+        root.innerHTML = `<${tag}>${markup}</${tag}>`
+        document.body.append(wrapper)
+        return () =>
+          root
+            .querySelector(tag)!
+            .shadowRoot!.querySelector("dialog, [role='dialog']")!
+            .getAttribute("aria-describedby")
+      }
+      const nested = `<div><slot name="form"><button>Fallback</button></slot></div>`
+      const checks = [
+        describedBy(nested, `<input slot="form">`),
+        describedBy(nested, `<p slot="form">Saved.</p>`),
+        describedBy(nested, ""),
+        describedBy(`<div><naos-dropdown></naos-dropdown></div>`, ""),
+      ]
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return checks.map((check) => check())
+    }, tag)
+    expect(described).toEqual([null, "description", null, null])
+  })
+}
+
 test("a hover card stays open while focus moves into it (#347)", async ({ page }) => {
   await page.evaluate(() => {
     const card = document.createElement("naos-hover-card")

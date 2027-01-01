@@ -8,6 +8,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { watchDialogDescription } from "./internal/behavior/native-dialog.js"
 import { bindNativePopover } from "./internal/behavior/native-popover.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./popover.wc.css?inline"
@@ -34,6 +35,11 @@ export function NaosPopover({
   const changed = event<{ open: boolean }>("naos-open-change")
 
   onConnected(() => {
+    watchDialogDescription(
+      host().root,
+      host().root.querySelector<HTMLElement>("#content")!,
+      host().root.querySelector<HTMLElement>("[part~='positioner']")!,
+    )
     // `.open` follows the popover and opens or closes it on later writes,
     // without a naos-open-change (#301).
     installLiveProperty(host().element, "open", {

@@ -14,7 +14,7 @@ import {
   setNativeDialogOpen,
   showNativeDialog,
   syncNativeDialogScrollLock,
-  watchNativeDialogDescription,
+  watchDialogDescription,
 } from "./internal/behavior/native-dialog.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
@@ -55,11 +55,12 @@ export function NaosDialog({
   const reporting = state(false)
   // Whether the pending close was already reported from `beforetoggle`.
   const closeReported = state(false)
-  const describedByBody = state(true)
   let dialog = null as HTMLDialogElement | null
   let trigger = null as HTMLButtonElement | null
 
   onConnected(() => {
+    const element = host().root.querySelector("dialog")!
+    watchDialogDescription(host().root, element)
     // `.open` follows the dialog and opens or closes it on later writes (#301).
     installLiveProperty(host().element, "open", {
       get: () => expanded(),
@@ -70,17 +71,10 @@ export function NaosDialog({
         if (reporting()) return
         // Read the props now: they can change after the first connection.
         const props = host<NaosDialogProps>().props
-        setNativeDialogOpen(
-          host().root.querySelector("dialog"),
-          nextOpen,
-          Boolean(props.alert || props.modal),
-        )
+        setNativeDialogOpen(element, nextOpen, Boolean(props.alert || props.modal))
       },
     })
-    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
-    if (body) watchNativeDialogDescription(body, (described) => describedByBody.set(described))
-    const element = host().root.querySelector("dialog")
-    if (expanded() || element?.open) showNativeDialog(element, alert || modal)
+    if (expanded() || element.open) showNativeDialog(element, alert || modal)
     syncNativeDialogScrollLock(host().element, element)
   })
   onDisconnected(() => releaseNativeDialogScrollLock(host().element))
@@ -120,7 +114,7 @@ export function NaosDialog({
         role={alert ? "alertdialog" : undefined}
         aria-modal={alert || modal ? "true" : undefined}
         aria-labelledby="title"
-        aria-describedby={describedByBody() ? "description" : undefined}
+        aria-describedby="description"
         data-naos-overlay="dialog"
         data-modal={alert || modal ? "" : undefined}
         data-state={expanded() ? "open" : "closed"}
