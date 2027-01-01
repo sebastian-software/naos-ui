@@ -734,48 +734,6 @@ body {
   padding: 0.35rem 0;
 }
 
-/* --- Compiled JS Tab ---------------------------------------------------- */
-
-.compiled-panel {
-  background: #1e222a;
-}
-
-.compiled-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.45rem 0.9rem;
-  border-bottom: 1px solid #2c313c;
-  background: #23272f;
-  color: #9da5b4;
-  font-size: 0.76rem;
-  flex: none;
-}
-
-.core-chip {
-  font: 600 0.74rem/1 var(--studio-mono);
-  color: #5eead4;
-}
-
-.generated {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
-.generated pre {
-  margin: 0;
-  padding: 0.9rem 1rem;
-  font: 0.78rem/1.55 var(--studio-mono);
-  color: #abb2bf;
-}
-
-.generated pre.shiki {
-  min-height: 100%;
-  background: #1e222a !important;
-}
-
 /* --- Diagnostics & Errors ----------------------------------------------- */
 
 .notice {

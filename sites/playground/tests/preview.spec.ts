@@ -89,13 +89,13 @@ test("opens a linked example, switches studio tabs and themes, and recovers afte
   await advance.click()
   await expect(preview.getByRole("progressbar")).toHaveJSProperty("value", 50)
 
-  // Switch stage theme to dark and inspect Compiled JS tab lazily
+  // Switch the stage theme to dark, then open the inspector and come back
   await page.getByRole("button", { name: "Dark", exact: true }).click()
   await expect(page.locator("#stage")).toHaveAttribute("data-theme", "dark")
   await expect(preview.locator("html")).toHaveAttribute("data-theme", "dark")
 
-  await page.getByRole("tab", { name: "Compiled JS" }).click()
-  await expect(page.locator("#generated")).toContainText("defineComponent")
+  await page.getByRole("tab", { name: /Events/ }).click()
+  await expect(page.locator("#panel-inspector")).toBeVisible()
   await page.getByRole("tab", { name: "Preview" }).click()
 
   // Invalid edit surfaces diagnostics, switching example recovers cleanly

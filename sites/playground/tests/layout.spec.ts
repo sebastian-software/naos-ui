@@ -10,15 +10,13 @@ test.describe("keyboard and screen reader support (#390)", () => {
   test("output tabs follow the WAI-ARIA tabs pattern", async ({ page }) => {
     await page.goto("/playground/")
     const tabs = page.getByRole("tab")
-    await expect(tabs).toHaveCount(3)
+    await expect(tabs).toHaveCount(2)
     const preview = page.getByRole("tab", { name: "Preview" })
     const inspector = page.getByRole("tab", { name: /Events/ })
-    const compiled = page.getByRole("tab", { name: "Compiled JS" })
 
     // Only the selected tab is in the Tab order.
     await expect(preview).toHaveAttribute("tabindex", "0")
     await expect(inspector).toHaveAttribute("tabindex", "-1")
-    await expect(compiled).toHaveAttribute("tabindex", "-1")
 
     await preview.focus()
     await page.keyboard.press("ArrowRight")
@@ -28,20 +26,19 @@ test.describe("keyboard and screen reader support (#390)", () => {
     await expect(preview).toHaveAttribute("tabindex", "-1")
     await expect(page.locator("#panel-inspector")).toBeVisible()
 
-    await page.keyboard.press("End")
-    await expect(compiled).toBeFocused()
-    await expect(page.locator("#panel-compiled")).toBeVisible()
-
     // Arrows wrap around.
     await page.keyboard.press("ArrowRight")
     await expect(preview).toBeFocused()
     await page.keyboard.press("ArrowLeft")
-    await expect(compiled).toBeFocused()
+    await expect(inspector).toBeFocused()
 
     await page.keyboard.press("Home")
     await expect(preview).toBeFocused()
     await expect(preview).toHaveAttribute("aria-selected", "true")
     await expect(page.locator("#panel-preview")).toBeVisible()
+
+    await page.keyboard.press("End")
+    await expect(inspector).toBeFocused()
   })
 
   test("the splitter reports its position", async ({ page }) => {

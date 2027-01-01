@@ -8,7 +8,6 @@ import {
   type PlaygroundCategory,
   type PlaygroundExample,
 } from "./examples"
-import { highlightGeneratedModule } from "./highlight"
 import { PlaygroundCompiler, type PlaygroundDiagnostic, type PlaygroundTransform } from "./compiler"
 import { type MountResult, PreviewHost } from "./preview"
 import type { FormSnapshot, PreviewTheme, PreviewViewport } from "./preview-protocol"
@@ -48,8 +47,6 @@ const staleNote = element<HTMLParagraphElement>("stale-note")
 const sharedNote = element<HTMLParagraphElement>("shared-note")
 const diagnosticsPanel = element<HTMLDivElement>("diagnostics")
 const diagnosticsList = element<HTMLUListElement>("diagnostics-list")
-const coreChip = element<HTMLSpanElement>("core-chip")
-const generated = element<HTMLDivElement>("generated")
 const unavailable = element<HTMLParagraphElement>("unavailable")
 const workspace = element<HTMLDivElement>("workspace")
 const splitter = element<HTMLDivElement>("splitter")
@@ -63,7 +60,6 @@ const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[dat
 const tabPanels: Record<string, HTMLElement> = {
   preview: element<HTMLDivElement>("panel-preview"),
   inspector: element<HTMLDivElement>("panel-inspector"),
-  compiled: element<HTMLDivElement>("panel-compiled"),
 }
 const themeButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-theme]"),
@@ -78,32 +74,7 @@ let debounceTimer: number | undefined
 let runToken = 0
 let activeTab = "preview"
 let activeExample: PlaygroundExample = examples[0]!
-let latestGeneratedCode = ""
-let highlightedCode = ""
 let capturedEventCount = 0
-
-function renderGeneratedPlain(code: string) {
-  const pre = document.createElement("pre")
-  const codeElement = document.createElement("code")
-  codeElement.textContent = code
-  pre.append(codeElement)
-  generated.replaceChildren(pre)
-}
-
-async function ensureCompiledHighlighted() {
-  if (!latestGeneratedCode || highlightedCode === latestGeneratedCode) return
-  const codeToHighlight = latestGeneratedCode
-  renderGeneratedPlain(codeToHighlight)
-  try {
-    const html = await highlightGeneratedModule(codeToHighlight)
-    if (latestGeneratedCode === codeToHighlight) {
-      generated.innerHTML = html
-      highlightedCode = codeToHighlight
-    }
-  } catch {
-    // Best-effort syntax highlighting; plain <pre> stays rendered.
-  }
-}
 
 function setActiveTab(next: string) {
   activeTab = next
@@ -116,11 +87,7 @@ function setActiveTab(next: string) {
   for (const [key, panel] of Object.entries(tabPanels)) {
     panel.hidden = key !== next
   }
-  if (next === "inspector") {
-    refreshFormDataSnapshot()
-  } else if (next === "compiled") {
-    void ensureCompiledHighlighted()
-  }
+  if (next === "inspector") refreshFormDataSnapshot()
 }
 
 for (const button of tabButtons) {
@@ -719,7 +686,6 @@ async function run({ explicit = false }: { explicit?: boolean } = {}) {
   editor.showDiagnostics([])
   tagChip.textContent = `<${result.tagName}>`
   tagChip.hidden = false
-  coreChip.textContent = result.coreVersion ? `naos-core ${result.coreVersion}` : ""
 
   let mounted: MountResult | null = null
   let mountError: unknown = null
@@ -740,13 +706,7 @@ async function run({ explicit = false }: { explicit?: boolean } = {}) {
     setPreviewStale(true)
   }
 
-  latestGeneratedCode = result.code
-  highlightedCode = ""
-  if (activeTab === "compiled") {
-    void ensureCompiledHighlighted()
-  } else if (activeTab === "inspector") {
-    refreshFormDataSnapshot()
-  }
+  if (activeTab === "inspector") refreshFormDataSnapshot()
 }
 
 Promise.all([PlaygroundCompiler.load(assetUrl("naos-compiler.wasm")), initialSourceReady])

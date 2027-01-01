@@ -19,10 +19,7 @@
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.39.1",
     "@lezer/common": "^1.5.2",
-    "@shikijs/langs": "^4.1.0",
-    "@shikijs/themes": "^4.1.0",
-    "kerameikos": "github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3",
-    "shiki": "^4.1.0"
+    "kerameikos": "github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3"
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
