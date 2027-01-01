@@ -92,8 +92,8 @@ export function scaledContainerDriver(
   // here always grow from the inline start.
   let rtl = false
   // The target of a smooth scroll in RTL, how long the content was when it
-  // started, and where it landed; see `followRtlJump()`.
-  let rtlJump: [target: number, size: number, landed?: number] | undefined
+  // started, and by how much that changed at most; see `reachRtlTarget()`.
+  let rtlJump: [target: number, size: number, changed: number] | undefined
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
   const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
@@ -107,23 +107,24 @@ export function scaledContainerDriver(
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
-    rtlJump = scrolled(px, behavior, scroller) && rtl ? [px, scroller.scrollWidth] : undefined
+    rtlJump = scrolled(px, behavior, scroller) && rtl ? [px, scroller.scrollWidth, 0] : undefined
   }
 
-  /**
-   * In RTL, Chromium and WebKit miss the target of a smooth scroll by what the
-   * content grew on the way: they count from its other end. Call on every
-   * scroll, as the content can go on growing after the last one.
-   */
-  function followRtlJump(px: number): void {
-    if (rtlJump && Math.abs(px - rtlJump[0] - scroller.scrollWidth + rtlJump[1]) < 1) {
-      rtlJump[2] = px
+  function followRtlJump(): void {
+    if (rtlJump) {
+      rtlJump[2] = Math.max(rtlJump[2], Math.abs(scroller.scrollWidth - rtlJump[1]))
     }
   }
 
-  /** Once a smooth scroll has ended, goes from where it landed to its target. */
+  /**
+   * In RTL, Chromium and WebKit count from the other end of the content, so a
+   * smooth scroll misses its target by what the content grew on the way, or had
+   * grown a few frames before the end. Goes to the target from there. Anywhere
+   * else, the reader stopped it.
+   */
   function reachRtlTarget(): void {
-    if (rtlJump && rtlJump[2] !== rtlJump[0] && rtlJump[2] === getScroll()) setScroll(rtlJump[0])
+    followRtlJump()
+    if (rtlJump && Math.abs(getScroll() - rtlJump[0]) < rtlJump[2] + 1) setScroll(rtlJump[0])
   }
 
   let start = 0
@@ -782,7 +783,7 @@ export function scaledContainerDriver(
     if (destroyed) return
     scrollOverride = null
     const current = getScroll()
-    followRtlJump(current)
+    followRtlJump()
     if (current !== lastScroll) direction = current > lastScroll ? 1 : -1
     updatePinEnd(current)
     lastScroll = current

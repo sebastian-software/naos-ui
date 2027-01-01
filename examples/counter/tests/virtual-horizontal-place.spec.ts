@@ -172,6 +172,47 @@ for (const dir of DIRS) {
     })
   }
 
+  // On the way, every item turns out to be wider or narrower than estimated. On
+  // a busy page, WebKit ends the jump with the length from a few frames before.
+  for (const list of ["measured", "measured-end"] as const) {
+    test(`a long smooth jump reaches its item on a busy page (${list}, ${dir})`, async ({
+      page,
+    }) => {
+      await checkStrips(page, { dir, lists: [list] }, async (strip) => {
+        const off: Offsets = {}
+        await strip.settle()
+        strip.jump(100, { align: "start" })
+        await strip.settle()
+        for (const index of [700, 300]) {
+          strip.jump(index, { align: "start", behavior: "smooth" })
+          for (let i = 0; i < 25; i += 1) {
+            await strip.frame()
+            for (const from = performance.now(); performance.now() - from < 30;);
+          }
+          await strip.settle(12)
+          off[`jump to ${index}`] = strip.startOf(index)
+        }
+        return off
+      })
+    })
+  }
+
+  test(`a reader who scrolls during a smooth jump isn't taken to its item (${dir})`, async ({
+    page,
+  }) => {
+    await checkStrips(page, { dir, lists: ["measured"] }, async (strip) => {
+      await strip.settle()
+      strip.jump(100, { align: "start" })
+      await strip.settle()
+      const start = strip.position()
+      strip.jump(700, { align: "start", behavior: "smooth" })
+      while (strip.position() - start < 2000) await strip.frame()
+      strip.scrollBy(-50)
+      await strip.settle(20)
+      return { "item 700": strip.box.querySelector("[data-id='700']") ? Number.NaN : 0 }
+    })
+  })
+
   // Safari has the event only since 26.2.
   test(`a smooth jump over measured items arrives without a \`scrollend\` (${dir})`, async ({
     page,
