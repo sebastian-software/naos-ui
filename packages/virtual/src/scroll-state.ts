@@ -24,7 +24,9 @@ type ScrollState = [
   /**
    * Whether a smooth scroll is running. Any other scroll would stop it halfway.
    * It ends at its target, when the user scrolls away from it, or when it
-   * stands still. With `untilEnd`, it runs until its `scrollend`.
+   * stands still. One that replaces another can go on in the direction of that
+   * one at first, also past its target: Firefox keeps the speed, and WebKit
+   * paints some late frames. With `untilEnd`, it runs until its `scrollend`.
    */
   isRunning: (untilEnd?: boolean) => boolean,
   /**
@@ -41,8 +43,23 @@ export function scrollState(read: () => number): ScrollState {
   let from = 0
   let endedAt = 0
   let target = NaN
-  let distance = 0
+  // What was left to the target where it came closest.
+  let rest = 0
   let movedAt = 0
+  // Which way the scroll that it replaced went, until it turns around.
+  let momentum = 0
+
+  const isRunning = (untilEnd?: boolean): boolean => {
+    const left = target - read()
+    const further = Math.abs(left) - Math.abs(rest)
+    const onward = (rest - left) * momentum
+    if (onward < 0) momentum = 0
+    if (further < 0 || onward > 0) {
+      rest = left
+      movedAt = Date.now()
+    } else if (further > 1 || Date.now() > movedAt + STANDSTILL_MS) target = NaN
+    return target === target && (untilEnd || Math.abs(left) >= 1)
+  }
 
   return [
     () => {
@@ -51,27 +68,23 @@ export function scrollState(read: () => number): ScrollState {
     },
     (px, behavior, element) => {
       const smooth = isSmooth(behavior, element)
-      from = landed = read()
-      exact = Math.abs(landed - px) < 1 ? px : landed
-      target = smooth && exact !== px ? px : NaN
-      distance = Infinity
+      momentum = isRunning() ? momentum || rest : 0
+      exact = landed = from = read()
+      rest = px - from
+      movedAt = Date.now()
+      target = NaN
+      if (Math.abs(rest) < 1) exact = px
+      else if (smooth) target = px
       return smooth
     },
-    (untilEnd) => {
-      const left = Math.abs(target - read())
-      if (left < distance) {
-        distance = left
-        movedAt = Date.now()
-      }
-      if (left > distance + 1 || Date.now() > movedAt + STANDSTILL_MS) target = NaN
-      return target === target && (untilEnd || left >= 1)
-    },
+    isRunning,
     () => {
       const px = read()
       // When it didn't start where the last scroll ended, that one still has to end.
-      if (Math.abs(target - px) < 1 || (px !== from && from === endedAt)) target = NaN
-      endedAt = target === target ? from : px
-      return target !== target
+      const done = !isRunning() || (px !== from && from === endedAt)
+      if (done) target = NaN
+      endedAt = done ? px : from
+      return done
     },
   ]
 }
