@@ -39,8 +39,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 4.35 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 5.85 kB min+gzip**, enforced by the same check.
+     **≤ 4.5 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 6 kB min+gzip**, enforced by the same check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
      measure spacing (see the second addendum).
@@ -129,6 +129,11 @@ reason.
 Together with keeping `anchor: "end"` lists at their end on a resize, this adds
 about 0.7 kB. The budgets went from 3.6 kB to 4.35 kB and from 5.1 kB to
 5.85 kB.
+
+A jump also keeps the CSS `scroll-padding` of the scroll container free, as
+`scrollIntoView()` does, so no row stops behind a sticky header. The driver reads
+it when a jump runs and on a resize, not while the reader scrolls. This adds
+about 0.2 kB, and the budgets are now 4.5 kB and 6 kB.
 
 ## Related Milestones
 

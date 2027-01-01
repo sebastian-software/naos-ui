@@ -3,6 +3,7 @@ import {
   fixedLayout,
   measuredLayout,
   scaledContainerDriver,
+  syncHorizontalSpacer,
   syncItems,
   syncSpacer,
   windowDriver,
@@ -34,10 +35,12 @@ export function mountDriverList(
      * box, which is what the compiler generates for a list with siblings.
      */
     rowsIn?: "table" | "wrapper"
+    /** The rows are columns of a horizontal list. Only for `scaled`. */
+    columns?: "ltr" | "rtl"
   } = {},
 ) {
   const { size = 40, anchor, maxScrollSize, cssSmooth, measured, css = "", footer = 900 } = options
-  const { rowsIn } = options
+  const { rowsIn, columns } = options
   const inWindow = kind === "window"
   const inTable = rowsIn === "table"
   const inner = inTable
@@ -49,11 +52,12 @@ export function mountDriverList(
     `<style>${css}</style>` +
     (inWindow
       ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
-      : `<div data-box style="height:400px;overflow:auto">${inner}</div>`)
+      : `<div data-box${columns ? ` dir="${columns}"` : ""} style="${columns ? "width" : "height"}:400px;overflow:auto">${inner}</div>`)
   const list = document.querySelector<HTMLElement>("[data-list]")!
   const box = inWindow
     ? document.documentElement
     : document.querySelector<HTMLElement>("[data-box]")!
+  if (columns) list.style.cssText = "display:flex;width:max-content"
   document.documentElement.style.scrollBehavior = ""
   if (cssSmooth) box.style.scrollBehavior = "smooth"
 
@@ -65,7 +69,12 @@ export function mountDriverList(
   const driver: NaosVirtualDriver<HTMLElement | Window> = inWindow
     ? windowDriver(list, common)
     : kind === "scaled"
-      ? scaledContainerDriver(list, { ...common, scroller: box, maxScrollSize })
+      ? scaledContainerDriver(list, {
+          ...common,
+          scroller: box,
+          maxScrollSize,
+          axis: columns && "horizontal",
+        })
       : containerDriver(list, { ...common, scroller: box })
 
   function render(): void {
@@ -73,7 +82,8 @@ export function mountDriverList(
     let spacer = 0
     for (const segment of driver.segments()) {
       if (segment.kind === "spacer") {
-        spacers[spacer] = syncSpacer(list, spacers[spacer], segment.size)
+        const sync = columns ? syncHorizontalSpacer : syncSpacer
+        spacers[spacer] = sync(list, spacers[spacer], segment.size)
         nodes.push(spacers[spacer]!)
         spacer += 1
         continue
@@ -84,7 +94,9 @@ export function mountDriverList(
           element = document.createElement(inTable ? "tr" : "div")
           element.className = "row"
           element.dataset.id = String(id)
-          element.style.height = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
+          const px = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
+          if (columns) element.style.flex = `none`
+          element.style[columns ? "width" : "height"] = px
           if (inTable) (element as HTMLTableRowElement).insertCell().textContent = String(id)
           else element.textContent = String(id)
           elements.set(id, element)
@@ -117,6 +129,15 @@ export function mountDriverList(
       render()
     },
     rowTop,
+    /** How far a row is from the start and the end of the viewport. Negative if it sticks out. */
+    gaps(id: number): [start: number, end: number] {
+      const row = elements.get(id)?.getBoundingClientRect()
+      const view = box.getBoundingClientRect()
+      if (!row) return [Number.NaN, Number.NaN]
+      if (columns === "rtl") return [view.right - row.right, row.left - view.left]
+      if (columns) return [row.left - view.left, view.right - row.right]
+      return [row.top - viewTop(), viewTop() + box.clientHeight - row.bottom]
+    },
     /** Index of the first visible row. */
     firstIndex(): number {
       const visible = [...elements.keys()].filter((id) => rowTop(id) > 1 - size)
@@ -127,8 +148,9 @@ export function mountDriverList(
     async settle(frames = 4): Promise<void> {
       for (let still = 0, top = Number.NaN; still < frames;) {
         await new Promise((resolve) => requestAnimationFrame(resolve))
-        still = box.scrollTop === top ? still + 1 : 0
-        top = box.scrollTop
+        const now = box.scrollTop + box.scrollLeft
+        still = now === top ? still + 1 : 0
+        top = now
       }
     },
     /** How far the end of the last row is below the end of the viewport. */

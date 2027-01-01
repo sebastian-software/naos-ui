@@ -58,9 +58,9 @@ measured for you, see [Spacing Between Rows](#spacing-between-rows).
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 4.35 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 4.5 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 5.85 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 6 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -230,6 +230,9 @@ export function MessageList() {
   shows, unless the reader scrolls first or the component is disconnected. A
   list in a closed `<details>` is hidden too, and so is one with
   `display: contents`, because a virtual list needs a box of its own.
+* Jumps keep the `scroll-padding` of the scroll container free, as
+  `scrollIntoView()` does. Set it to the height of a sticky header or footer that
+  covers rows. For a list that scrolls with the page, set it on the root element.
 * An index beyond the last row goes to the last row.
 * Jump from an event handler or `onConnected()`, not from an `effect()`. An
   effect that calls one of your own functions runs with every update, and each
@@ -311,7 +314,7 @@ type Order = { id: string; customer: string; total: string }
 
 export const options = {
   styles: [
-    `.viewport { block-size: 24rem; overflow: auto; }
+    `.viewport { block-size: 24rem; overflow: auto; scroll-padding-block-start: 40px; }
     table { table-layout: fixed; inline-size: 100%; border-spacing: 0; }
     th, td {
       box-sizing: border-box; block-size: 40px; padding-block: 0;
@@ -353,11 +356,11 @@ rest is up to you:
 * **Column widths.** Use `table-layout: fixed` and set the widths on the header
   cells. Otherwise the browser fits the columns to the rows in the DOM, and they
   change their width while you scroll.
-* **Sticky header.** `scrollToIndex()` doesn't know about it, so
-  `align: "start"` puts the row behind the header. Use `"center"`. Or give the
-  body cells a `scroll-margin-block-start` as high as the header, and scroll to a
-  cell once its row is rendered: `row.cells[0].scrollIntoView({ block: "nearest" })`.
-  Calling it on the row doesn't work, because the margin belongs to the cells.
+* **Sticky header.** Give the scroll container a `scroll-padding-block-start` as
+  high as the header, as above, so that no jump puts a row behind it. If the
+  header has buttons, make them as high as the header and give them the negative
+  value as their `scroll-margin-block-start`. Otherwise the rows scroll when a
+  button takes the focus.
 * **Stripes.** Take them from the `index` that `<For>` passes to each row.
   `:nth-child()` counts the rows in the DOM, so the stripes flip while you
   scroll.

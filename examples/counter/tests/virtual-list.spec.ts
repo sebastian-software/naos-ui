@@ -419,7 +419,9 @@ for (const [name, scroller] of [
       },
       { tagName: tag, selector: scroller, varied: name === "panel" || name === "window" },
     )
-    for (const top of tops) expect(Math.abs(top)).toBeLessThanOrEqual(1.01)
+    // Below the sticky header.
+    const start = name === "table" ? 40 : 0
+    for (const top of tops) expect(Math.abs(top - start)).toBeLessThanOrEqual(1.01)
   })
 }
 

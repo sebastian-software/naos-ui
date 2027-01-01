@@ -15,7 +15,8 @@ const FIRST_ROW = 2
  *   several rows or columns.
  * - A cell has a `tabindex="-1"` and only text in it, or exactly one button with that `tabindex`.
  *   Other controls keep their keys, but nothing here moves the focus into them or out again.
- * - The table's parent is the scroll container.
+ * - The table's parent is the scroll container. Its `scroll-padding-block-start` is the height of the
+ *   header, which has the negative value as its `scroll-margin-block-start`.
  *
  * Rows are counted as in `aria-rowindex`, which `<For virtual>` writes: 1 is the header, 2 the
  * first row below it.
@@ -30,6 +31,7 @@ export function gridKeyboard(grid: HTMLTableElement, options: GridKeyboardOption
     const cell = line?.cells[column]
     const target = cell?.querySelector("button") ?? cell
     target?.focus({ preventScroll: true })
+    // Sideways, and on the page when the table is partly outside the window.
     cell?.scrollIntoView({ block: "nearest", inline: "nearest" })
   }
 
@@ -68,13 +70,15 @@ export function gridKeyboard(grid: HTMLTableElement, options: GridKeyboardOption
       const lastColumn = grid.rows[0]!.cells.length - 1
       const page = pageSize(grid)
       const toEdge = event.ctrlKey || event.metaKey
+      // From right to left, the next column is on the left.
+      const toRight = getComputedStyle(grid).direction === "rtl" ? -1 : 1
       const next: Record<string, [row: number, column: number]> = toEdge
         ? { Home: [1, 0], End: [lastRow, lastColumn] }
         : {
             ArrowUp: [row - 1, column],
             ArrowDown: [row + 1, column],
-            ArrowLeft: [row, column - 1],
-            ArrowRight: [row, column + 1],
+            ArrowLeft: [row, column - toRight],
+            ArrowRight: [row, column + toRight],
             PageUp: [row - page, column],
             PageDown: [row + page, column],
             Home: [row, 0],

@@ -28,6 +28,8 @@ p strong {
   block-size: 320px;
   overflow: auto;
   overscroll-behavior: contain;
+  /* Jumps and scrollIntoView() leave this much room, so that no row stops behind the sticky header. */
+  scroll-padding-block-start: var(--row-height);
   border: 1px solid #cbd5e1;
   border-radius: 0.5rem;
   background: #ffffff;
@@ -60,9 +62,14 @@ td {
 thead th {
   position: sticky;
   inset-block-start: 0;
+  border: 0;
   padding: 0;
-  border-block-end-color: #cbd5e1;
   background: #f8fafc;
+}
+
+thead :is(th, button) {
+  /* The header is in the room kept free for it. Without this, its focus would scroll the rows. */
+  scroll-margin-block-start: calc(-1 * var(--row-height));
 }
 
 [data-column="id"] {
@@ -86,8 +93,10 @@ thead th {
 button {
   box-sizing: border-box;
   inline-size: 100%;
+  /* As high as the header, with its border. WebKit ignores the scroll-margin of a lower button. */
   block-size: 100%;
   border: 0;
+  border-block-end: 1px solid #cbd5e1;
   padding: 0 0.75rem;
   background: none;
   color: inherit;
@@ -119,12 +128,6 @@ button:hover {
 [data-column="total"],
 .number {
   text-align: end;
-}
-
-tbody th,
-tbody td {
-  /* scrollIntoView() leaves this much room, so that no row stops behind the sticky header. */
-  scroll-margin-block-start: var(--row-height);
 }
 
 tbody th {

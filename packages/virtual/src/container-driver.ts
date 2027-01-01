@@ -1,5 +1,5 @@
 import { boxOf, isHiddenList, isVirtualOff, resolveScroller, sizeOf, syncSpacer } from "./dom.js"
-import { goesOn, scrollState } from "./scroll-state.js"
+import { goesOn, scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -64,6 +64,9 @@ export function containerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The `scroll-padding` keeps rows clear of a sticky header or footer.
+  let padStart = 0
+  let padEnd = 0
   // The size of the list when it was last reported.
   let boxSize = ""
   let containerOffset = 0
@@ -85,6 +88,10 @@ export function containerDriver(
       /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
         : scroller.clientHeight || 0
+    ;[padStart, padEnd] = scrollPadding(
+      isRoot ? scroller.ownerDocument.documentElement : scroller,
+      viewportSize,
+    )
   }
 
   /** Where row 0 starts in the scroller. Content above it can change without a resize. */
@@ -152,7 +159,8 @@ export function containerDriver(
     const arrived = !isJump && top > endJump - 1
     if (running && !isJump && !arrived) return
     // A jump renders other rows first, and can go on from the end of the list.
-    const toRow = isJump && (isRoot || goesOn(layout, row, domEnd - top, viewportSize))
+    const toRow =
+      isJump && (isRoot || goesOn(layout, row, domEnd - top, viewportSize - padStart - padEnd))
     const delta = top - (toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd))
     const atEnd = (isRoot ? Math.abs(delta) : -delta) <= PIN_END_THRESHOLD_PX
     // Readers leave the end by scrolling up. New rows only move it away.
@@ -172,12 +180,11 @@ export function containerDriver(
     return true
   }
 
+  /** Where the list ends, with the `scroll-padding` as far as there is content below the list. */
   function maxScroll(includeDom = false): number {
-    return Math.max(
-      0,
-      Math.max(layout.total() + containerOffset, includeDom ? scroller.scrollHeight || 0 : 0) -
-        viewportSize,
-    )
+    const listMax = layout.total() + containerOffset - viewportSize
+    const domMax = ((includeDom || padEnd) && scroller.scrollHeight - viewportSize) || 0
+    return Math.max(0, listMax, includeDom ? domMax : Math.min(domMax, listMax + padEnd))
   }
 
   function settleScroll(top: number, afterFlush: boolean, behavior?: ScrollBehavior): void {
@@ -234,13 +241,17 @@ export function containerDriver(
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
     const currentTop = scrollOverride ?? getTop()
+    const toStart = itemStart - padStart
+    const toEnd = itemEnd - viewportSize + padEnd
 
-    let target: number
-    if (align === "start" || (align === "nearest" && itemStart < currentTop)) target = itemStart
-    else if (align === "end" || (align === "nearest" && itemEnd > currentTop + viewportSize))
-      target = itemEnd - viewportSize
-    else if (align === "center") target = itemStart - (viewportSize - itemSize) / 2
-    else return null
+    let target = toStart
+    if (align === "end") target = toEnd
+    else if (align === "center") target = (toStart + toEnd) / 2
+    else if (align === "nearest") {
+      // A row that doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
+      target = Math.max(Math.min(toStart, toEnd), Math.min(Math.max(toStart, toEnd), currentTop))
+      if (target === currentTop) return null
+    }
 
     return Math.max(0, Math.min(maxScroll(isRoot), target))
   }
@@ -425,6 +436,7 @@ export function containerDriver(
     const align = scrollOptions?.align ?? "nearest"
     // Content above the list can change without a scroll or resize event.
     refreshOffset()
+    measureGeometry()
     syncSpacing(start, true)
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {

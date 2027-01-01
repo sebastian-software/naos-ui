@@ -571,6 +571,82 @@ describe("containerDriver & DOM helpers", () => {
     expect(win.listenerCount("resize")).toBe(0)
   })
 
+  it("takes the scroll-padding of a list that scrolls with the page from the root element", () => {
+    const win = createFakeElement("window")
+    const html = createFakeElement("html")
+    // In quirks mode, <body> scrolls the page.
+    const body = createFakeElement("body", { clientHeight: 600 })
+    const doc = { documentElement: html, scrollingElement: body, defaultView: win }
+    Object.assign(body, { ownerDocument: doc })
+    vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+      scrollPaddingTop: el === html ? "60px" : "auto",
+    }))
+    try {
+      for (const create of [containerDriver, scaledContainerDriver]) {
+        const list = createFakeElement("ul")
+        list.getBoundingClientRect = () => ({ top: -body.scrollTop }) as DOMRect
+        const layout = fixedLayout(36)
+        layout.setLength(20_000)
+        const driver = create(list as unknown as HTMLElement, {
+          layout,
+          scroller: body as unknown as HTMLElement,
+          onRange() {},
+        })
+        driver.scrollToIndex(5000, { align: "start" })
+        expect(body.scrollTop).toBe(5000 * 36 - 60)
+        driver.destroy()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("reads the scroll-padding for a jump, but not while the reader scrolls", () => {
+    const style = vi.fn(() => ({ overflowY: "auto", scrollPaddingTop: "60px" }))
+    vi.stubGlobal("getComputedStyle", style)
+    try {
+      for (const kind of ["container", "scaled", "window"]) {
+        const win = createFakeElement("window")
+        const html = createFakeElement("html", { clientHeight: 600 })
+        const scroller = kind === "window" ? win : createFakeElement("div", { clientHeight: 600 })
+        const list = createFakeElement("ul")
+        const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+        for (const el of [html, list]) Object.assign(el, { ownerDocument: doc })
+        Object.assign(html, { scrollHeight: 720_000 })
+        let top = 0
+        const scrollTo = (options: { top: number }) => (top = options.top)
+        Object.defineProperties(win, { scrollY: { get: () => top }, innerHeight: { value: 600 } })
+        Object.defineProperty(scroller, "scrollTop", { get: () => top })
+        Object.assign(scroller, { scrollTo })
+        list.getBoundingClientRect = () => ({ top: -top }) as DOMRect
+        const layout = fixedLayout(36)
+        layout.setLength(20_000)
+        const onRange = vi.fn()
+        const options = { layout, onRange }
+        const element = list as unknown as HTMLElement
+        const inside = { ...options, scroller: scroller as unknown as HTMLElement }
+        const driver =
+          kind === "window"
+            ? windowDriver(element, options)
+            : (kind === "scaled" ? scaledContainerDriver : containerDriver)(element, inside)
+
+        style.mockClear()
+        for (let step = 1; step <= 20; step += 1) {
+          top = step * 300
+          scroller.dispatch("scroll")
+        }
+        expect(onRange, kind).toHaveBeenCalled()
+        expect(style, kind).not.toHaveBeenCalled()
+        driver.scrollToIndex(1000, { align: "start" })
+        expect(style, kind).toHaveBeenCalled()
+        expect(top, kind).toBe(1000 * 36 - 60)
+        driver.destroy()
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("follows the next scroller once an overflow: auto ancestor without a height grows with its rows (#341)", () => {
     const ro = installFakeResizeObserver()
     try {
@@ -3067,6 +3143,55 @@ describe("December 2026 audit, P2 regressions", () => {
       driver.destroy()
     } finally {
       globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it("arrives with a smooth jump that first touches the end of a scaled list", () => {
+    const ro = installFakeResizeObserver()
+    vi.stubGlobal("getComputedStyle", () => ({ overflowY: "auto", scrollPaddingBottom: "90px" }))
+    try {
+      // 30px of a footer follow the list, so the jump goes that much further.
+      const end = 20_000 + 30 - 400
+      const scroller = createFakeElement("div", { clientHeight: 400 })
+      Object.defineProperty(scroller, "scrollHeight", { value: 20_000 + 30 })
+      const list = createFakeElement("ul", { parentNode: scroller })
+      list.getBoundingClientRect = () => ({ top: -scroller.scrollTop }) as DOMRect
+      const writes: Array<number | undefined> = []
+      scroller.scrollTo = ({ top, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+        writes.push(top)
+        if (behavior === "instant") scroller.scrollTop = Math.min(end, top ?? 0)
+      }
+      const layout = measuredLayout(44)
+      layout.setLength(1000)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: scroller as unknown as HTMLElement,
+        maxScrollSize: 20_000,
+        onRange() {},
+      })
+      driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      expect(writes).toEqual([end])
+
+      const scrollTo = (top: number) => {
+        scroller.scrollTop = top
+        scroller.dispatch("scroll")
+      }
+      scrollTo(10_000)
+      // The rows on the way are taller than estimated, and so is the rest of the list.
+      const rows = Array.from({ length: driver.end - driver.start }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, driver.start + i)
+        return [row, 50] as const
+      })
+      ro.measure(rows)
+      scrollTo(20_000 - 400 - 0.5)
+      scrollTo(end)
+      scroller.dispatch("scrollend")
+      expect(scroller.scrollTop).toBe(end)
+      driver.destroy()
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
     }
   })
 

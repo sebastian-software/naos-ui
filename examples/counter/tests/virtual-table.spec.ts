@@ -162,6 +162,28 @@ test("virtual table moves the focus with the keyboard, also to rows that aren't 
   }
 })
 
+test("virtual table moves the focus to the side of the arrow from right to left", async ({
+  page,
+}) => {
+  const { host, focus } = await openTable(page)
+  await host.evaluate((element: HTMLElement) => (element.dir = "rtl"))
+
+  await page.keyboard.press("Tab")
+  for (const [key, column] of [
+    ["ArrowRight", 0],
+    ["ArrowLeft", 1],
+    ["ArrowLeft", 2],
+    ["ArrowRight", 1],
+    ["End", 7],
+    ["ArrowLeft", 7],
+    ["ArrowRight", 6],
+    ["Home", 0],
+  ] as const) {
+    await page.keyboard.press(key)
+    expect(await focus(), key).toEqual({ row: 2, column, visible: true })
+  }
+})
+
 test("virtual table is one tab stop and keeps the focused cell while scrolling", async ({
   page,
 }) => {

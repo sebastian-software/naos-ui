@@ -149,8 +149,9 @@ export type VirtualListHandle = {
    * scrolls first or the component is disconnected. An index outside the list
    * goes to the first or last row.
    *
-   * @param options.align - Where the row ends up in the viewport. `"nearest"`,
-   *   the default, scrolls only as far as needed.
+   * @param options.align - Where the row ends up in the viewport, without the
+   *   CSS `scroll-padding` of the scroll container. `"nearest"`, the default,
+   *   scrolls only as far as needed.
    * @param options.behavior - `"smooth"` animates, except for people who prefer
    *   reduced motion. `"auto"`, the default, follows the CSS `scroll-behavior`.
    */

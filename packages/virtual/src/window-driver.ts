@@ -1,5 +1,5 @@
 import { boxOf, isHiddenList, syncSpacer } from "./dom.js"
-import { scrollState } from "./scroll-state.js"
+import { scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -57,6 +57,9 @@ export function windowDriver(
   let lastTotal = layout.total()
   let lastLeading = 0
   let viewportSize = 0
+  // The `scroll-padding` keeps rows clear of a sticky header or footer.
+  let padStart = 0
+  let padEnd = 0
   let containerOffset = 0
   let lastScrollY = getY()
   let direction = 0
@@ -88,6 +91,7 @@ export function windowDriver(
 
   function measureGeometry(): void {
     viewportSize = win?.innerHeight || 0
+    if (docEl) [padStart, padEnd] = scrollPadding(docEl, viewportSize)
   }
 
   function computeRange(): readonly [number, number] {
@@ -112,7 +116,7 @@ export function windowDriver(
 
   /** The scroll position that shows the end of the list. Negative if there is space left. */
   function listEnd(): number {
-    return layout.total() + containerOffset - viewportSize
+    return layout.total() + containerOffset - viewportSize + padEnd
   }
 
   /**
@@ -139,8 +143,9 @@ export function windowDriver(
     endJump = Math.min(endJump, domEnd)
     const arrived = !isJump && top > endJump - 1
     if (running && !isJump && !arrived) return
-    // A jump renders other rows first.
-    const delta = top - Math.min(Math.max(0, listEnd()), isJump ? Infinity : domEnd)
+    // A jump renders other rows first. The page can be too short for the `scroll-padding`.
+    const delta =
+      top - Math.min(Math.max(0, listEnd()), Math.max(domEnd, isJump ? listEnd() - padEnd : 0))
     // Most pages have some space below the list. A reader at the bottom of the
     // page follows the list, too, but not one in the middle of a footer. A jump
     // that went there was too long: rows are smaller than their estimate.
@@ -232,14 +237,17 @@ export function windowDriver(
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
     const currentY = scrollOverride ?? getY()
+    const toStart = itemStart - padStart
+    const toEnd = itemEnd - viewportSize + padEnd
 
-    let target: number
-    if (align === "start") target = itemStart
-    else if (align === "end") target = itemEnd - viewportSize
-    else if (align === "center") target = itemStart - (viewportSize - itemSize) / 2
-    else if (itemStart < currentY) target = itemStart
-    else if (itemEnd > currentY + viewportSize) target = itemEnd - viewportSize
-    else return null
+    let target = toStart
+    if (align === "end") target = toEnd
+    else if (align === "center") target = (toStart + toEnd) / 2
+    else if (align === "nearest") {
+      // A row that doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
+      target = Math.max(Math.min(toStart, toEnd), Math.min(Math.max(toStart, toEnd), currentY))
+      if (target === currentY) return null
+    }
 
     // Clamp to the document so a finished smooth scroll matches the recorded target.
     return Math.max(0, Math.min(maxDocumentScroll(), target))
@@ -401,6 +409,7 @@ export function windowDriver(
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align: NaosVirtualScrollAlign = scrollOptions?.align ?? "nearest"
     refreshOffset()
+    measureGeometry()
     syncSpacing(start, true)
     const target = targetOffsetForIndex(clamped, align)
     if (target === null) return syncRange(true)

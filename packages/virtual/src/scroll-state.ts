@@ -77,6 +77,28 @@ export function scrollState(read: () => number): ScrollState {
 }
 
 /**
+ * The `scroll-padding` of a scrollport in pixels. Jumps keep rows clear of it, as
+ * `scrollIntoView()` does, because a sticky header or footer covers that part.
+ * It can be `auto`, a length, a percentage of `size`, or the sum of both.
+ */
+export function scrollPadding(
+  element: Element,
+  size: number,
+  start: "Top" | "InlineStart" = "Top",
+  end: "Bottom" | "InlineEnd" = "Bottom",
+): [start: number, end: number] {
+  const style = globalThis.getComputedStyle?.(element)
+  const toPx = (padding = ""): number => {
+    let px = 0
+    for (const [, sign, value, unit] of padding.matchAll(/(- )?([\d.]+)(px|%)/g)) {
+      px += (sign ? -1 : 1) * +value! * (unit === "%" ? size / 100 : 1)
+    }
+    return Math.max(0, px)
+  }
+  return [toPx(style?.[`scrollPadding${start}`]), toPx(style?.[`scrollPadding${end}`])]
+}
+
+/**
  * Whether a jump to a row at the end of the list goes on to the end of the
  * scroller, `rest` pixels further. It does after a margin or a short footer, so
  * a chat stays at its end, but the row has to stay in view: all of it, or half
