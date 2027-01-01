@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.2.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.1.1...naos-ui-v2.2.0) (2027-01-01)
+
+
+### Features
+
+* **core:** accept constants, feeds and menus for virtual lists ([#638](https://github.com/sebastian-software/naos-ui/issues/638)) ([d8529e0](https://github.com/sebastian-software/naos-ui/commit/d8529e03d84d3b6534ea1e21d8c8a5c7d6133226))
+* **core:** jump to any row of a virtual list through its ref ([#640](https://github.com/sebastian-software/naos-ui/issues/640)) ([1d87000](https://github.com/sebastian-software/naos-ui/commit/1d87000ebf2be4452d7df2f89c3b61689a9b13a8))
+* **core:** let virtual lists scroll sideways ([#644](https://github.com/sebastian-software/naos-ui/issues/644)) ([87b7497](https://github.com/sebastian-software/naos-ui/commit/87b7497d3a90d474dcd7a256025846479e9f9d51))
+* **core:** move formControl() to Preview and reject setup calls the compiler dropped ([#631](https://github.com/sebastian-software/naos-ui/issues/631)) ([c6f8704](https://github.com/sebastian-software/naos-ui/commit/c6f870427c996aaffc69f1a09594cbbf6590b959))
+* **data:** skip refetching data that is still fresh ([#654](https://github.com/sebastian-software/naos-ui/issues/654)) ([9c38642](https://github.com/sebastian-software/naos-ui/commit/9c386421f884f5467f3bcc4debcbfd5988196ca4))
+* **motion:** promote to Preview, deprecate token helpers, widen motionTokens types ([#629](https://github.com/sebastian-software/naos-ui/issues/629)) ([336ad6e](https://github.com/sebastian-software/naos-ui/commit/336ad6e4975e8d0c296f041d31f46064a873e5f6))
+* **testing:** promote to Preview, reject misspelled and mistyped props in mount() ([#630](https://github.com/sebastian-software/naos-ui/issues/630)) ([f66e77b](https://github.com/sebastian-software/naos-ui/commit/f66e77b6c945c233b9e356c319669dcd1aae4de1))
+* **unplugin:** support Rolldown and tsdown, drop every bundler except Rollup and Vite ([#626](https://github.com/sebastian-software/naos-ui/issues/626)) ([c5347b5](https://github.com/sebastian-software/naos-ui/commit/c5347b5ee7cba8aafaf7de8f9e7e0625ff31c16b))
+* **virtual:** keep rows clear of sticky headers when a list jumps to them ([#664](https://github.com/sebastian-software/naos-ui/issues/664)) ([1cf8b4c](https://github.com/sebastian-software/naos-ui/commit/1cf8b4ccf0501ae219e5160ce3fa8500df0aa3cd))
+* **virtual:** keep the reader's place when rows change above it ([#639](https://github.com/sebastian-software/naos-ui/issues/639)) ([008e8f6](https://github.com/sebastian-software/naos-ui/commit/008e8f6d1a62d7d28ad71ea16711a3e57ad5f502))
+* **virtual:** remove horizontalContainerDriver(), resolveScroller() and computeVirtualSegments() ([#637](https://github.com/sebastian-software/naos-ui/issues/637)) ([189f37c](https://github.com/sebastian-software/naos-ui/commit/189f37c29c0496573bfafbbf28e467b3c18c9709))
+
+
+### Bug Fixes
+
+* **compiler:** update list rows when their branch opens again ([#655](https://github.com/sebastian-software/naos-ui/issues/655)) ([4412df3](https://github.com/sebastian-software/naos-ui/commit/4412df3defb2dc5c776c5c2afcb1a29d208edb2e))
+* **site:** dissolve the page above the floating header ([#635](https://github.com/sebastian-software/naos-ui/issues/635)) ([a2e6143](https://github.com/sebastian-software/naos-ui/commit/a2e61430c75490e44f25a0a2f0374850c78b2d5e))
+* **site:** fill the strip behind the clock on iOS ([#642](https://github.com/sebastian-software/naos-ui/issues/642)) ([acdb741](https://github.com/sebastian-software/naos-ui/commit/acdb741323b022dc0693acd53cc0ddab4a43c70b))
+* **virtual:** end smooth jumps at the row they were sent to ([#665](https://github.com/sebastian-software/naos-ui/issues/665)) ([dd380c2](https://github.com/sebastian-software/naos-ui/commit/dd380c2f2330572919f30647d6954dda253e131b))
+* **virtual:** show the right rows in lists with CSS zoom ([#666](https://github.com/sebastian-software/naos-ui/issues/666)) ([d5ddd84](https://github.com/sebastian-software/naos-ui/commit/d5ddd84dcc6fc082fe4569b894800291ac8446aa))
+* **virtual:** stop rows with margins or gaps from jumping and keep chats at their end ([#641](https://github.com/sebastian-software/naos-ui/issues/641)) ([b25ce3c](https://github.com/sebastian-software/naos-ui/commit/b25ce3cc9e4c3729a1f5b6ac19a9b98aa74681fe))
+
+
+### Performance Improvements
+
+* **compiler:** build closed Show branches when they first open ([#650](https://github.com/sebastian-software/naos-ui/issues/650)) ([c54ff76](https://github.com/sebastian-software/naos-ui/commit/c54ff760321a58a93e1881b8d23e047e15e0ed6a))
+* **data:** keep list items that move when a list is refetched ([#648](https://github.com/sebastian-software/naos-ui/issues/648)) ([8f30799](https://github.com/sebastian-software/naos-ui/commit/8f30799f50f94fcde249927b5bebc037e25e6286))
+* **data:** keep the rows of a paged window in place while it scrolls and reloads ([#651](https://github.com/sebastian-software/naos-ui/issues/651)) ([f6a9668](https://github.com/sebastian-software/naos-ui/commit/f6a9668da288c1e36cfc4a5a73d44ae2db08782b))
+* **data:** make resource keys and idle entries cheap ([#647](https://github.com/sebastian-software/naos-ui/issues/647)) ([4f95fa2](https://github.com/sebastian-software/naos-ui/commit/4f95fa20801ac9c89c660ed79775acb17d33d9f6))
+* **primitives:** close overlays without laying out the page in every frame ([#649](https://github.com/sebastian-software/naos-ui/issues/649)) ([505ee29](https://github.com/sebastian-software/naos-ui/commit/505ee29014cc5e6a1a69de9ee94ae04d578b52ef))
+* **primitives:** close overlays without laying out the page in every frame ([#649](https://github.com/sebastian-software/naos-ui/issues/649)) ([118a94a](https://github.com/sebastian-software/naos-ui/commit/118a94abfe989e52a5c95eac69a97750117b4a7d))
+* **primitives:** keep a burst of toasts from freezing the page ([#663](https://github.com/sebastian-software/naos-ui/issues/663)) ([552bf21](https://github.com/sebastian-software/naos-ui/commit/552bf2175692bb5803976ad5684f06231b773382))
+* **primitives:** prepare menu items when a menu first opens ([#653](https://github.com/sebastian-software/naos-ui/issues/653)) ([e18f6ec](https://github.com/sebastian-software/naos-ui/commit/e18f6ec1cf2b637188fdd362ee2af5a2b158319a))
+* **router:** keep layout data between child pages ([#652](https://github.com/sebastian-software/naos-ui/issues/652)) ([5440cbc](https://github.com/sebastian-software/naos-ui/commit/5440cbc2eec9c6073418bb2ca9039a366eba31b7))
+* **router:** update many components at once without a quadratic scan ([#645](https://github.com/sebastian-software/naos-ui/issues/645)) ([dc2f431](https://github.com/sebastian-software/naos-ui/commit/dc2f431d8776a6def07ae867383b011f4b78ef19))
+* **runtime:** stop rescanning for host ids and rewriting unchanged props ([#646](https://github.com/sebastian-software/naos-ui/issues/646)) ([5f6fb0e](https://github.com/sebastian-software/naos-ui/commit/5f6fb0e6806ac12b8105d19810043ee9183ea5ac))
+
 ## [2.1.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.1.0...naos-ui-v2.1.1) (2026-12-31)
 
 

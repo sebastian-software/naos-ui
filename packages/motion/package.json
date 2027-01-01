@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/motion",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Framework-free motion primitives for Naos components.",
   "license": "Apache-2.0",
   "type": "module",
