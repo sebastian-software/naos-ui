@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/router",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Tiny platform router for Custom Element applications.",
   "license": "Apache-2.0",
   "type": "module",
