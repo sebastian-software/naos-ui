@@ -8,7 +8,7 @@ ordinary same-origin anchors and explicit action forms, updates active link
 state, restores scroll and focus after route commits, emits route events, and
 cancels stale async navigations.
 
-**Stability: preview.** Follows semver throughout 1.x; breaking changes to the
+**Stability: preview.** Follows semver throughout 2.x; breaking changes to the
 public route contract wait for a major release.
 
 ```ts snippet

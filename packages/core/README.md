@@ -6,7 +6,7 @@ options, and control-flow component types (`Show`, `Switch`, `For`, `Index`)
 consumed by `.wc.tsx` modules before they are compiled to native Custom
 Elements.
 
-**Stability: preview.** Follows semver throughout 1.x; breaking changes to the
+**Stability: preview.** Follows semver throughout 2.x; breaking changes to the
 public authoring API wait for a major release.
 
 ```tsx

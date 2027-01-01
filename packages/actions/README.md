@@ -5,7 +5,7 @@ applications: reducer-driven mutations with deterministic
 `pending`/`error`/`data` reporting, sequential execution, per-invocation
 `AbortSignal`s, and native-form enhancement.
 
-**Stability: preview.** Follows semver throughout 1.x; breaking changes wait
+**Stability: preview.** Follows semver throughout 2.x; breaking changes wait
 for a major release.
 
 ```ts

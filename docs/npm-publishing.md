@@ -6,11 +6,6 @@ Release. That single GitHub Release publishes every package in the inventory
 below at the same version. Use the manual workflow for dry runs, and to publish a
 version whose release run failed (see [Recovering a Failed Release](#recovering-a-failed-release)).
 
-The migration config pins `last-release-sha` to the existing `1.0.0`
-multi-component release commit. Remove that override after the first successful
-coordinated `naos-ui` release; Release Please otherwise keeps using the pinned
-commit as its release boundary.
-
 ## Package Set
 
 The public npm release set is generated from `scripts/release-set.mjs` and
@@ -234,10 +229,12 @@ ships:
 
 Before a major release, move the `@naos-ui/*` ranges in
 `templates/starter/package.json` to the new major (`^3.0.0`) and run
-`pnpm sync:agent-guide`. `pnpm check-release-set` accepts the next major early
-and fails the release PR while the starter still points at the old one. Merge
-the release PR soon afterwards: the published agent guide shows these ranges, and
-they can't be installed until the packages are on npm.
+`pnpm sync:agent-guide`. Change the `2.x` to the new major in `SECURITY.md`, the
+README's status section, the stability notes of the package READMEs, and the docs
+site's package reference. `pnpm check-release-set` and `pnpm test:repo` accept the
+next major early and fail the release PR while any of them still names the old
+one. Merge the release PR soon afterwards: the published agent guide shows these
+ranges, and they can't be installed until the packages are on npm.
 
 ## Notes
 
