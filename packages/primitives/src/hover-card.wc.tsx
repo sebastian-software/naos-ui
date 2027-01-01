@@ -27,8 +27,10 @@ export const options = {
   styles: [css],
 } satisfies ComponentOptions
 
+// `closeDelay` defaults to 150 ms, long enough for the pointer to move from the
+// trigger onto the card without closing it (#657).
 export function NaosHoverCard({
-  closeDelay = 0,
+  closeDelay = 150,
   disabled = false,
   label = "Preview",
   open = false,
