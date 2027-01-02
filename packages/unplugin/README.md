@@ -41,10 +41,11 @@ plugin writes prerendered HTML; use `renderDeclarativeShadowDom()` for that.
 With `dts` on, tsdown's bundled declarations describe the element class instead
 of the component function, in `.d.ts`, `.d.mts` and `.d.cts` files. Props keep
 the types you wrote, including unions like `"s" | "m"`, and each tag gets its
-`HTMLElementTagNameMap` entry. Without a default, a string prop can also be `""`
-and a number prop `0`, because that's what the element returns while the
-attribute isn't set. Event details that use a named type show up as `unknown`;
-write the type inline to keep it, as in `event<{ id: string }>("select")`.
+`HTMLElementTagNameMap` entry, unless the component sets `define: false`.
+Without a default, a string prop can also be `""` and a number prop `0`, because
+that's what the element returns while the attribute isn't set. Event details
+that use a named type show up as `unknown`; write the type inline to keep it, as
+in `event<{ id: string }>("select")`.
 
 Two things are different from the source. A component with type parameters gets
 plain prop types, such as `string` or `unknown`, because the class has none. And
@@ -91,7 +92,8 @@ Its types are unplugin's own, so add `unplugin` to your dependencies.
   minified (default `true`, except in development mode).
 - `dts: true` writes a `<component>.wc.tsx.d.ts` declaration next to each
   component, with the element class, its typed properties and events, and
-  its `HTMLElementTagNameMap` entry. tsdown's `dts` doesn't need it.
+  its `HTMLElementTagNameMap` entry, unless the component sets `define: false`.
+  tsdown's `dts` doesn't need it.
 - `include` / `exclude`: regular expressions for the component files.
 - `sourcemap`: whether to generate source maps (default `true`).
 

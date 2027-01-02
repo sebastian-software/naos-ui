@@ -22,9 +22,9 @@ export default defineConfig({
 
 `dts: true` writes a `<component>.wc.tsx.d.ts` declaration next to each
 component: the element class with typed properties and events, and its
-`HTMLElementTagNameMap` entry. Edits to a component's dependencies (its
-`?inline` CSS or a helper it imports) reload the page too, since the element
-class can't be redefined.
+`HTMLElementTagNameMap` entry, unless the component sets `define: false`. Edits
+to a component's dependencies (its `?inline` CSS or a helper it imports) reload
+the page too, since the element class can't be redefined.
 
 `domBackend` accepts `"imperative"` (the default), `"template"`, and
 `"auto"`. See `@naos-ui/compiler` for template eligibility and Trusted Types

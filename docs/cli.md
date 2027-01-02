@@ -31,7 +31,8 @@ input module.
 `--dts` also writes the element's type declarations next to `-o`
 (`counter.js` gets `counter.d.ts`, `.mjs` gets `.d.mts`, `.cjs` gets
 `.d.cts`): the element class with typed properties and events, and its
-`HTMLElementTagNameMap` entry. It requires `-o` or `--out-dir`.
+`HTMLElementTagNameMap` entry, unless the component sets `define: false`. It
+requires `-o` or `--out-dir`.
 Use `--json` with `-o` or `--out-dir` to print a deterministic operation summary
 to stdout while keeping generated JavaScript in files. `--pretty` pretty-prints
 that JSON summary.

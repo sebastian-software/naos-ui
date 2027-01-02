@@ -271,7 +271,7 @@ See [Testing](testing.md).
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
 | `naosDiagnosticDocsUrl(code)`                           | Preview   | Docs link for a diagnostic code: its row in the diagnostic catalog.                                    |
 | `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
-| `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
+| `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, tag map entry if registered.   |
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
 | `serializeNaosManifest(manifest)`                       | Preview   | Serialize that manifest as formatted JSON.                                                             |
 | `resolveNaosPackageContext(filename, packageJsonPath?)` | Preview   | Find the owning package and resolve its tag prefix.                                                    |
