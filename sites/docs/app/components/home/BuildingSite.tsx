@@ -1,7 +1,8 @@
-// The home page as a building site: the cord with its plumb bob, the walls that go up between the
-// stops, and the door in the last of them. What moves is in ./masonry.
+// The home page as a building site, in four places: the walls that go up between the stops, each
+// with the masons' line and a plumb bob, and the door in one of them. Everywhere else the page
+// stands still. What moves is in ./masonry.
 
-import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "ardo/react"
+import { type CSSProperties, type ReactNode, useEffect, useRef } from "ardo/react"
 
 import { withBase } from "../../site"
 import { Quarry } from "./masonry/quarry"
@@ -9,23 +10,19 @@ import { raise, raiseFinished } from "./masonry/site"
 
 export function BuildingSite({ children }: { children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null)
-  const sheet = useRef<HTMLCanvasElement>(null)
-  const [raised, setRaised] = useState(false)
 
   useEffect(() => {
     const site = root.current
-    const canvas = sheet.current
-    if (!site || !canvas) return
+    if (!site) return
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches
     let stop: (() => void) | undefined
     let gone = false
     Quarry.open(withBase("home/stones.avif")).then(
       (quarry) => {
         if (gone) return
-        stop = still ? raiseFinished(site, quarry) : raise(site, canvas, quarry)
-        setRaised(!still)
+        stop = still ? raiseFinished(site, quarry) : raise(site, quarry)
       },
-      // Without the stones the page keeps the cord from its stylesheet.
+      // Without the stones the page reads on without its walls.
       () => undefined,
     )
     return () => {
@@ -35,20 +32,28 @@ export function BuildingSite({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <div ref={root} className={raised ? "naos-home is-raised" : "naos-home"}>
-      <canvas ref={sheet} className="site-sheet" width={1} height={1} aria-hidden="true" />
+    <div ref={root} className="naos-home">
       {children}
     </div>
   )
 }
 
-/** A wall as wide as the page. With a `tag`, one long block with these words comes last. */
-export function Wall({ courses, tag }: { courses: number; tag?: string }) {
+type WallProps = {
+  courses: number
+  /** The side the line is pulled to. The plumb bob goes with it and hangs there. */
+  plumb: "left" | "right"
+  /** Words on one long block that comes last. */
+  tag?: string
+}
+
+/** A wall as wide as the page, and the room above it that its blocks fall through. */
+export function Wall({ courses, plumb, tag }: WallProps) {
   return (
     <div
       className="wall"
       data-wall=""
       data-courses={courses}
+      data-plumb={plumb}
       data-tag={tag}
       style={{ "--courses": courses } as CSSProperties}
       aria-hidden="true"
@@ -58,19 +63,10 @@ export function Wall({ courses, tag }: { courses: number; tag?: string }) {
   )
 }
 
-/** A wall the cord passes without changing sides. */
-export function Stand({ courses }: { courses: number }) {
-  return (
-    <div className="stand" data-cord="run" aria-hidden="true">
-      <Wall courses={courses} />
-    </div>
-  )
-}
-
 /** The wall with the door, around the photo of what is behind it. */
 export function Gate({ children }: { children: ReactNode }) {
   return (
-    <div className="gate" data-cord="gate">
+    <div className="gate" data-gate="">
       <div className="gate__stage">
         {children}
         <canvas className="gate__wall" width={1} height={1} aria-hidden="true" />

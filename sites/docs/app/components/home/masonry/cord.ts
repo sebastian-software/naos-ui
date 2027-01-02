@@ -1,27 +1,12 @@
-// The mason's cord and the plumb bob: how they swing and how they're drawn.
+// The masons' cord and the plumb bob: how a string trembles, and how they're drawn.
 
-import { clamp, type Point } from "./motion"
+import { clamp, mix, type Point } from "./motion"
 
-export interface Tone {
-  body: string
-  pin: [string, string, string]
-  shadow: string
-  strand: string
-}
-
-export const CLAY: Tone = {
+const CLAY = {
   body: "#bb5630",
   pin: ["#e39a72", "#a94b29", "#6d2e17"],
   shadow: "rgb(60 36 14 / 22%)",
   strand: "#7c361d",
-}
-
-/** The cord on a colored ground. */
-export const LIGHT: Tone = {
-  body: "#f3b793",
-  pin: ["#fff1e2", "#f3b793", "#c07a52"],
-  shadow: "rgb(20 10 4 / 30%)",
-  strand: "#c9835b",
 }
 
 /** A taut string: its first tones, struck somewhere and dying away. */
@@ -84,36 +69,43 @@ export class StrungLine {
     return moving
   }
 
-  points(): Point[] {
-    const pulled = 1 - (1 - this.span) ** 2
-    return Array.from({ length: 49 }, (_, index) => {
-      const t = index / 48
-      const x = this.from + (this.to - this.from) * t * pulled
-      const sag = Math.sin(t * Math.PI) * 18 * (1 - pulled)
-      return { x, y: this.span === 1 ? this.heightAt(x) : this.y + sag }
-    })
+  /** How much of the way across it has come. It slows down toward its pin. */
+  get #pulled(): number {
+    return 1 - (1 - this.span) ** 2
   }
 
-  /** Where the strung line is at `x`, as it still trembles. */
+  /** How far it has come, in the page. */
+  get end(): number {
+    return mix(this.from, this.to, this.#pulled)
+  }
+
+  /** Where the line is at `x`: it sags on its way across and trembles once it's strung. */
   heightAt(x: number): number {
-    return this.y + this.string.at((x - this.from) / (this.to - this.from || 1))
+    if (this.span === 1) return this.y + this.string.at((x - this.from) / (this.to - this.from))
+    const t = clamp((x - this.from) / (this.end - this.from || 1))
+    return this.y + Math.sin(t * Math.PI) * 18 * (1 - this.#pulled)
+  }
+
+  paint(ctx: CanvasRenderingContext2D) {
+    if (this.span === 0) return
+    const points = Array.from({ length: 49 }, (_, index) => {
+      const x = mix(this.from, this.end, index / 48)
+      return { x, y: this.heightAt(x) }
+    })
+    drawCord(ctx, points, 2.6)
+    drawPin(ctx, { x: this.from, y: this.y })
+    if (this.span === 1) drawPin(ctx, { x: this.to, y: this.y })
   }
 }
 
 /** A cord through the points: its shadow, its body, and the turns of its strands. */
-export function drawCord(
-  ctx: CanvasRenderingContext2D,
-  points: Point[],
-  tone: Tone,
-  { bottom, top, width = 3 }: { bottom: number; top: number; width?: number },
-) {
-  if (points.length < 2) return
+export function drawCord(ctx: CanvasRenderingContext2D, points: Point[], width = 3) {
   ctx.lineCap = "butt"
   ctx.lineJoin = "round"
   ctx.lineWidth = width
   for (const [right, down, color] of [
-    [2, 2.5, tone.shadow],
-    [0, 0, tone.body],
+    [2, 2.5, CLAY.shadow],
+    [0, 0, CLAY.body],
   ] as const) {
     ctx.beginPath()
     points.forEach(({ x, y }, index) => {
@@ -136,31 +128,26 @@ export function drawCord(
     const right = (b.x - a.x) / length
     const down = (b.y - a.y) / length
     let along = next
-    // Nothing to draw where the cord is out of sight.
-    if (down > 0 && a.y + along * down < top) {
-      along += Math.ceil((top - a.y - along * down) / down / pitch) * pitch
-    }
-    const end = down > 0 ? Math.min(length, (bottom - a.y) / down) : length
-    for (; along < end; along += pitch) {
+    for (; along < length; along += pitch) {
       const x = a.x + right * along
       const y = a.y + down * along
       ctx.moveTo(x - down * half - right * 1.3, y + right * half - down * 1.3)
       ctx.lineTo(x + down * half + right * 1.3, y - right * half + down * 1.3)
     }
-    next = along < length ? 2 : (along - length) % pitch
+    next = along - length
   }
   ctx.lineWidth = 1.25
-  ctx.strokeStyle = tone.strand
+  ctx.strokeStyle = CLAY.strand
   ctx.stroke()
 }
 
-export function drawPin(ctx: CanvasRenderingContext2D, { x, y }: Point, tone: Tone) {
-  ctx.fillStyle = tone.shadow
+function drawPin(ctx: CanvasRenderingContext2D, { x, y }: Point) {
+  ctx.fillStyle = CLAY.shadow
   ctx.beginPath()
   ctx.arc(x + 1.6, y + 2.2, 5.4, 0, Math.PI * 2)
   ctx.fill()
   const round = ctx.createRadialGradient(x - 1.6, y - 1.8, 0.5, x, y, 5.4)
-  tone.pin.forEach((color, index) => round.addColorStop(index / 2, color))
+  CLAY.pin.forEach((color, index) => round.addColorStop(index / 2, color))
   ctx.fillStyle = round
   ctx.beginPath()
   ctx.arc(x, y, 5.2, 0, Math.PI * 2)

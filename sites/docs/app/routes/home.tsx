@@ -55,7 +55,7 @@ export default function Home() {
       <Opening />
       <FirstHalf />
       <SecondHalf />
-      <Wall courses={3} tag="<acme-wall-calculator>" />
+      <Wall courses={3} plumb="right" tag="<acme-wall-calculator>" />
       <Close />
       <Why />
     </BuildingSite>

@@ -16,7 +16,7 @@ function Entered() {
       id="entered"
       aria-labelledby="entered-title"
     >
-      <div className="entered__inner" data-cord="run">
+      <div className="entered__inner">
         <div className="entered__text">
           <StopLabel name="Entered" number={6} tone="light" />
           <h2 id="entered-title">
@@ -263,7 +263,7 @@ const YARD = [
 
 function Extended() {
   return (
-    <section className="yard" data-cord="run" id="extended" aria-labelledby="extended-title">
+    <section className="yard" id="extended" aria-labelledby="extended-title">
       <div className="yard__text">
         <p className="bridge">One calculator is rarely the end of it.</p>
         <StopLabel name="Extended" number={10} />
@@ -376,7 +376,7 @@ const NEIGHBORS = [
 
 function Compared() {
   return (
-    <section className="compared" data-cord="run" id="compared" aria-labelledby="compared-title">
+    <section className="compared" id="compared" aria-labelledby="compared-title">
       <div className="compared__text">
         <p className="bridge">Not every stone fits every wall. Ours neither.</p>
         <StopLabel name="Compared" number={12} />
