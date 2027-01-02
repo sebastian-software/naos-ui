@@ -104,6 +104,44 @@ describe("tsdown", () => {
     }
   })
 
+  it("leaves the tag of a component with `define: false` to the library's subclass", async () => {
+    await writeFile(
+      join(root, "src/field.wc.tsx"),
+      `export const options = { define: false }
+
+export function Field({ label = "" }: { label?: string }) {
+  return <b>{label}</b>
+}
+`,
+    )
+    await writeFile(
+      join(root, "src/index.ts"),
+      `import { Field as FieldBase } from "./field.wc"
+
+// The component is a function in its source and a class in every other file.
+const Base = FieldBase as unknown as new () => HTMLElement & { label: string }
+
+export class Field extends Base {
+  clear(): void {
+    this.label = ""
+  }
+}
+export { FieldBase }
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "lib-field": Field
+  }
+}
+`,
+    )
+    const declaration = await (await buildLibrary())("index.d.ts")
+
+    expect(declaration).toContain("declare class FieldElement extends HTMLElement")
+    expect(declaration.match(/"lib-field":/g)).toHaveLength(1)
+    expect(declaration).toMatch(/"lib-field": Field;/)
+  })
+
   it("types props and events as authored", async () => {
     const read = await buildLibrary()
     const declaration = await read("index.d.ts")

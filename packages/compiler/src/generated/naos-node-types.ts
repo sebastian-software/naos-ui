@@ -76,6 +76,8 @@ export interface NativeTransformResult {
   exportName?: string;
   /** Whether the component renders into a shadow root. */
   shadow: boolean;
+  /** Whether the module registers the element itself; `false` with the component option `define: false`. */
+  define: boolean;
   /** Whether the component declares a native form control. */
   formAssociated: boolean;
   /** Optional native live/default property model. */

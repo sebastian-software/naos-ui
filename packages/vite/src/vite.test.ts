@@ -87,6 +87,7 @@ describe("naos", () => {
         return {
           ...nativeMetadata,
           code: `compiled:${request.filename}:${request.source}`,
+          define: true,
           formAssociated: false,
           hasChanged: true,
           styleImports: [],
@@ -131,6 +132,7 @@ describe("naos", () => {
       transformComponent: (request) => ({
         ...nativeMetadata,
         code: "compiled",
+        define: true,
         formAssociated: false,
         hasChanged: true,
         map: {
@@ -184,6 +186,7 @@ describe("naos", () => {
           ...nativeMetadata,
           code: "compiled",
           events: [],
+          define: true,
           formAssociated: false,
           hasChanged: true,
           ...(request.sourcemap === false
@@ -251,6 +254,7 @@ describe("naos", () => {
           ...nativeMetadata,
           code: "compiled",
           events: [],
+          define: true,
           formAssociated: false,
           hasChanged: true,
           props: [],
@@ -399,6 +403,7 @@ describe("naos", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "compiled",
+        define: true,
         formAssociated: false,
         hasChanged: true,
         styleImports: [{ localName: "css", source: "./counter.css?inline" }],
@@ -457,6 +462,7 @@ describe("naos", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "compiled",
+        define: true,
         formAssociated: false,
         hasChanged: true,
         styleImports: [],
@@ -590,6 +596,7 @@ describe("naos", () => {
             ...nativeMetadata,
             code: `compiled:${request.tagPrefix}`,
             events: [],
+            define: true,
             formAssociated: false,
             hasChanged: true,
             props: [],
@@ -693,6 +700,7 @@ function stubNativeBindings(
         ...nativeMetadata,
         shadow,
         code: "compiled",
+        define: true,
         formAssociated: false,
         hasChanged: true,
         styleImports,

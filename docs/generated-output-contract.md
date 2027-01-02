@@ -117,7 +117,9 @@ The following generated behavior is user-facing in 2.x. The
   as `unknown`, and so do event detail types that name the module's own or
   imported types), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
   `event()` declarations, and a global `HTMLElementTagNameMap` entry so
-  `document.createElement`/`querySelector` return the typed element.
+  `document.createElement`/`querySelector` return the typed element. With the
+  component option `define: false` the declaration has no such entry, because
+  the code that registers the class also decides which class the tag returns.
   `@naos-ui/primitives` ships these generated typings for every primitive.
   For your own components, the `dts` option of `@naos-ui/vite` and
   `@naos-ui/unplugin` writes them next to each `.wc.tsx` file, and

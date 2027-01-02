@@ -87,6 +87,7 @@ try {
         className: transformed.className,
         exportName: transformed.exportName,
         tagName: transformed.tagName,
+        define: transformed.define,
         formAssociated: transformed.formAssociated,
         formModel: transformed.formModel,
         props: transformed.props,

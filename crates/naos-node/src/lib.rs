@@ -387,6 +387,8 @@ pub struct NativeTransformResult {
     pub export_name: Option<String>,
     /// Whether the component renders into a shadow root.
     pub shadow: bool,
+    /// Whether the module registers the element itself; `false` with the component option `define: false`.
+    pub define: bool,
     /// Whether the component declares a native form control.
     pub form_associated: bool,
     /// Optional native live/default property model.
@@ -534,6 +536,7 @@ fn transform_component_on_thread(
             class_name: result.class_name,
             export_name: result.export_name,
             shadow: result.shadow,
+            define: result.define,
             form_associated: result.form_associated,
             form_model: result.form_model,
             props: result

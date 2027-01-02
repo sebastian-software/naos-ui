@@ -48,6 +48,7 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(result.className).toBe("CounterElement")
     expect(result.exportName).toBe("Counter")
     expect(result.hasChanged).toBe(true)
+    expect(result.define).toBe(true)
     expect(result.formAssociated).toBe(false)
     expect(result.props).toEqual([
       expect.objectContaining({ attributeName: "label", kind: "string", propName: "label" }),
@@ -57,6 +58,14 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(result.tagPrefix).toBe("wasm")
     expect(result.map?.mappings.length).toBeGreaterThan(0)
     expect(result.map?.sourcesContent).toEqual([counterSource])
+  })
+
+  it("reports that a component with `define: false` doesn't register itself", () => {
+    const source = `export const options = { define: false };\n${counterSource}`
+    const result = transformComponent({ ...baseRequest, source })
+
+    expect(result.define).toBe(false)
+    expect(result.code).not.toContain("__naosDefineComponent(")
   })
 
   it("reports form association for a control without an authored validator", () => {

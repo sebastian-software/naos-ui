@@ -54,6 +54,7 @@ function mockNativeBindings(
       return {
         ...nativeMetadata,
         code: "compiled",
+        define: true,
         formAssociated: false,
         hasChanged: true,
         styleImports: [],
@@ -117,6 +118,7 @@ describe("@naos-ui/cli", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "",
+        define: true,
         formAssociated: false,
         hasChanged: false,
         styleImports: [],
@@ -147,6 +149,7 @@ describe("@naos-ui/cli", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "",
+        define: true,
         formAssociated: false,
         hasChanged: false,
         styleImports: [],
@@ -212,6 +215,7 @@ describe("@naos-ui/cli", () => {
           return {
             ...nativeMetadata,
             code: `compiled:${request.filename}:${request.source}`,
+            define: true,
             formAssociated: false,
             hasChanged: true,
             styleImports: [],
@@ -254,6 +258,7 @@ describe("@naos-ui/cli", () => {
           return {
             ...nativeMetadata,
             code: "compiled",
+            define: true,
             formAssociated: false,
             hasChanged: true,
             map: {
@@ -305,6 +310,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: (request) => ({
           ...nativeMetadata,
           code: "compiled",
+          define: true,
           formAssociated: false,
           hasChanged: true,
           map: {
@@ -375,6 +381,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "",
+          define: true,
           formAssociated: false,
           hasChanged: false,
           styleImports: [{ localName: "css", source: "./counter.css?inline" }],
@@ -462,6 +469,7 @@ describe("@naos-ui/cli", () => {
             ...nativeMetadata,
             code: `compiled:${request.source}`,
             events: [],
+            define: true,
             formAssociated: false,
             hasChanged: true,
             map: {
@@ -576,6 +584,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "",
+          define: true,
           formAssociated: false,
           hasChanged: false,
           styleImports: [],
@@ -659,6 +668,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "compiled",
+          define: true,
           formAssociated: false,
           hasChanged: true,
           styleImports: [],
@@ -746,6 +756,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: (request) => ({
           ...nativeMetadata,
           code: "compiled",
+          define: true,
           formAssociated: false,
           hasChanged: true,
           map: {
@@ -793,6 +804,7 @@ describe("@naos-ui/cli", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "",
+          define: true,
           formAssociated: false,
           hasChanged: false,
           styleImports: [],

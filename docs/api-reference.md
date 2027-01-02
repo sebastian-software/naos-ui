@@ -271,7 +271,7 @@ See [Testing](testing.md).
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
 | `naosDiagnosticDocsUrl(code)`                           | Preview   | Docs link for a diagnostic code: its row in the diagnostic catalog.                                    |
 | `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
-| `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
+| `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, tag map entry if registered.   |
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
 | `serializeNaosManifest(manifest)`                       | Preview   | Serialize that manifest as formatted JSON.                                                             |
 | `resolveNaosPackageContext(filename, packageJsonPath?)` | Preview   | Find the owning package and resolve its tag prefix.                                                    |
@@ -303,6 +303,7 @@ type TransformComponentResult = {
   className: string
   exportName?: string
   shadow: boolean
+  define: boolean
   formAssociated: boolean
   formModel?: string
   props: NativePropDefinition[] // { propName, attributeName, kind, defaultValue }
@@ -314,7 +315,7 @@ type TransformComponentResult = {
 `hasChanged` is `true` when the generated code differs from the input module
 source. `styleImports` lists the `?inline` CSS imports the compiler saw, so
 build integrations can resolve and watch them without re-parsing the source.
-`props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
+`define`, `props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
 records only the component identity. `domBackend` defaults to `"imperative"`; `"template"` requires a
 whole-component parser-safe shape, while `"auto"` selects templates only when
 the raw generated module is at least 5% smaller.
