@@ -20,6 +20,8 @@ export class Gate {
   #density = 1
   /** The height of the photo that shows in the door, as the wall grows around it. */
   #open = 0
+  /** How far the reader had gone when the stage was last drawn. */
+  #painted = Number.NaN
   readonly #photo: HTMLElement
   /** The stones at the side of the door, from the front of the wall to its back. */
   readonly #reveal: HTMLCanvasElement
@@ -28,7 +30,7 @@ export class Gate {
   readonly runway: number
   /** Where the stage begins in the page. */
   top = 0
-  readonly wall: Wall
+  readonly #wall: Wall
   readonly width: number
 
   constructor(element: HTMLElement, quarry: Quarry) {
@@ -46,7 +48,7 @@ export class Gate {
     const unit = unitOf(width, course)
     const across = width > height ? 1.5 : 1
     const from = Math.round((goal / unit - across / 2) * 2) * (unit / 2)
-    this.wall = new Wall(
+    this.#wall = new Wall(
       {
         course,
         courses: width > height ? 8 : 9,
@@ -55,9 +57,11 @@ export class Gate {
       },
       quarry,
     )
+    const edge = Number.parseFloat(getComputedStyle(stage, "::before").left)
+    this.#wall.string(edge, width - edge, this.#plumb)
     this.#density = fitCanvas(this.#canvas, width, height, 9_000_000)
 
-    const courses = this.wall.plan.door!.courses
+    const courses = this.#wall.plan.door!.courses
     this.#reveal = document.createElement("canvas")
     const stones = Array.from({ length: courses }, (_, row) =>
       quarry.cut({ height: course, seed: row * 11 + 1, width: course * 1.6 }, this.#density),
@@ -68,39 +72,49 @@ export class Gate {
     stones.forEach((stone, row) => ctx?.drawImage(stone, 0, row * stone.height))
   }
 
-  get foot(): number {
-    return this.top + this.height
-  }
-
   /** Where the bob hangs: in the door, along its right side. */
-  get plumb(): number {
-    return this.wall.plan.door!.to - 17
+  get #plumb(): number {
+    return this.#wall.plan.door!.to - 17
   }
 
   /** The middle of the door. */
-  get middle(): number {
-    const { from, to } = this.wall.plan.door!
+  get #middle(): number {
+    const { from, to } = this.#wall.plan.door!
     return (from + to) / 2
   }
 
-  /** How many of the blocks are due, when the window's upper edge is at `y` in the page. */
-  due(y: number): number {
-    const before = innerHeight * 0.45
-    return (y - this.top + before) / (before + this.runway * HOLD * 0.7)
-  }
-
-  /** How far the reader has gone through the door. */
-  entered(y: number): number {
+  /** How far the reader has gone through the door, when the window's upper edge is at `y`. */
+  #entered(y: number): number {
     return clamp((y - this.top - this.runway * HOLD) / (this.runway * (1 - HOLD)))
   }
 
-  /** Draws the wall and sets the photo behind it. `hang` draws the line and the bob in the page. */
-  paint(y: number, seconds: number, hang: (ctx: CanvasRenderingContext2D) => void): boolean {
-    const { height, middle, wall, width } = this
+  /** Lets time pass. Returns whether there is anything new to see. */
+  work(y: number, seconds: number, pull: number): boolean {
+    const past = y - this.top
+    // Where the window is for somebody who stands on the stage.
+    const top = past - clamp(past, 0, this.runway) - this.height
+    const before = innerHeight * 0.45
+    const due = (past + before) / (before + this.runway * HOLD * 0.7)
+    const moved = this.#wall.work(seconds, { bottom: top + innerHeight, pull, top }, due)
+
+    const { course, door } = this.#wall.plan
+    const goal = Math.min(this.#wall.complete, door!.courses) * course
+    const rising = this.#open !== goal
+    this.#open =
+      Math.abs(goal - this.#open) < 0.5 ? goal : mix(this.#open, goal, 1 - Math.exp(-seconds * 12))
+    return moved || rising || this.#entered(y) !== this.#painted
+  }
+
+  /** Draws the wall and sets the photo behind it. */
+  paint(y: number, bob: HTMLCanvasElement) {
+    const { height, width } = this
+    const middle = this.#middle
+    const wall = this.#wall
     const door = wall.plan.door!
     const ctx = this.#canvas.getContext("2d")
-    if (!ctx) return false
-    const way = this.entered(y)
+    if (!ctx) return
+    const way = this.#entered(y)
+    this.#painted = way
     const half = (door.to - door.from) / 2
     const tall = door.courses * wall.plan.course
 
@@ -109,14 +123,10 @@ export class Gate {
     const filled = Math.max(beside / half, height / tall) * 1.02
     const nearest = Math.max(
       1 / (1 / filled - DEPTH),
-      (width - middle) / (this.plumb - middle - 16),
+      (width - middle) / (this.#plumb - middle - 16),
     )
     const front = nearest ** ease(way)
     const back = sizeAt(front, 1)
-
-    const goal = Math.min(wall.complete, door.courses) * wall.plan.course
-    this.#open =
-      Math.abs(goal - this.#open) < 0.5 ? goal : mix(this.#open, goal, 1 - Math.exp(-seconds * 12))
 
     // The photo comes nearer more slowly than the wall, but always fills the door.
     const least = Math.max((tall * back) / height, (half * back) / Math.min(middle, width - middle))
@@ -129,7 +139,7 @@ export class Gate {
     const side = (half * back) / near
     const edges = [height - (this.#open * back) / near, width - middle - side, 0, middle - side]
     style.clipPath = show ? `inset(${edges.map((edge) => `${edge.toFixed(2)}px`).join(" ")})` : ""
-    if (!show) return false
+    if (!show) return
 
     ctx.setTransform(this.#density, 0, 0, this.#density, 0, 0)
     ctx.clearRect(0, 0, width, height)
@@ -137,16 +147,14 @@ export class Gate {
     ctx.translate(middle, height)
     ctx.scale(front, front)
     ctx.translate(-middle, 0)
-    wall.paint(ctx, this.#density * 1.5)
-    ctx.translate(0, -height - this.top)
-    hang(ctx)
-    return this.#open !== goal
+    wall.paint(ctx, this.#density * 1.5, bob)
   }
 
   /** The thickness of the wall: the stones on both sides of the door and the lintel's underside. */
   #paintReveal(ctx: CanvasRenderingContext2D, front: number) {
-    const { height, middle, wall } = this
-    const { course, door } = wall.plan
+    const { height } = this
+    const middle = this.#middle
+    const { course, door } = this.#wall.plan
     const high = this.#open
     if (!door || high < 1) return
     const half = (door.to - door.from) / 2

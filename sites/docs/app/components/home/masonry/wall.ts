@@ -1,9 +1,11 @@
-// A wall of limestone courses that is laid block by block, each course in the other direction.
+// A wall of limestone courses that is laid block by block, each course in the other direction, to a
+// line that moves up with it.
 //
 // The wall stands on y = 0 and grows upward, so everything on it has a negative y.
 
 import { StrungLine } from "./cord"
 import { chance, clamp, ease } from "./motion"
+import { Plumb } from "./plumb"
 import type { Quarry } from "./quarry"
 
 export interface Doorway {
@@ -20,6 +22,14 @@ export interface WallPlan {
   /** Words on one long block that is lowered into the top course last. */
   tag?: string
   width: number
+}
+
+/** Where the window is, seen from the ground the wall stands on. */
+export interface View {
+  bottom: number
+  /** How hard the page just sped up or stopped. */
+  pull: number
+  top: number
 }
 
 interface Block {
@@ -120,9 +130,10 @@ function lay({ course, courses, door, tag, width }: WallPlan): Block[] {
 export class Wall {
   readonly #blocks: Block[]
   #dust: Dust[] = []
-  /** The line the masons work to. It moves up with every course. */
-  readonly line = new StrungLine()
+  /** The line the masons work to. */
+  readonly #line = new StrungLine()
   readonly plan: WallPlan
+  readonly #plumb = new Plumb(this.#line)
   #quarry: Quarry
   #rest = 0
   readonly unit: number
@@ -135,8 +146,15 @@ export class Wall {
     this.reset()
   }
 
+  /** Where the line is tied, and where on it the bob hangs. */
+  string(from: number, to: number, bob: number) {
+    Object.assign(this.#line, { from, to })
+    this.#plumb.x = bob
+  }
+
   /** Takes the wall down again, so that it is built anew for the next time it is seen. */
   reset() {
+    this.#line.span = 0
     this.#dust = []
     this.#rest = 0
     for (const block of this.#blocks) {
@@ -145,6 +163,7 @@ export class Wall {
       block.speed = 0
       block.lift = block.text ? 150 : this.plan.course * 1.7
     }
+    this.#line.y = this.#level
   }
 
   finish() {
@@ -153,20 +172,24 @@ export class Wall {
       block.shown = 1
       block.lift = 0
     }
+    this.#dust = []
+    this.#line.span = 1
+    this.#line.y = this.#level
+    this.#plumb.settle()
   }
 
-  get untouched(): boolean {
-    return this.#blocks[0].state === "waiting"
+  get #untouched(): boolean {
+    return this.#line.span === 0 && this.#blocks[0].state === "waiting"
   }
 
-  get finished(): boolean {
+  get #finished(): boolean {
     return this.#blocks.every((block) => block.state === "landed")
   }
 
-  /** The course that is being laid, or the number of courses once all of them are. */
-  get height(): number {
+  /** Where the line belongs: at the upper edge of the course that is being laid. */
+  get #level(): number {
     const open = this.#blocks.find((block) => block.state === "waiting" && !block.text)
-    return open ? open.row + 1 : this.plan.courses
+    return -(open ? open.row + 1 : this.plan.courses) * this.plan.course - 2
   }
 
   /** The courses that are complete on both sides of the door. */
@@ -176,10 +199,32 @@ export class Wall {
   }
 
   /**
-   * Lets time pass while the reader has come far enough for `wanted` (0 to 1) of the blocks. Returns
-   * whether anything moved.
+   * Lets time pass while the reader has come far enough for `due` (0 to 1) of the blocks. Returns
+   * whether there is anything new to see.
    */
-  step(seconds: number, wanted: number): boolean {
+  work(seconds: number, view: View, due: number): boolean {
+    const { course, courses } = this.plan
+    if (view.bottom < -course * courses - 120) {
+      // Out of sight again below the window: the next time it is built anew.
+      if (this.#untouched) return false
+      this.reset()
+      return true
+    }
+    if (view.top > 40) {
+      if (this.#finished) return false
+      this.finish()
+      return true
+    }
+    const line = this.#line
+    const strung = line.step(seconds, view.bottom > -course - 30 || due > 0)
+    const laid = this.#lay(seconds, clamp(due))
+    const way = this.#level - line.y
+    line.y = Math.abs(way) < 0.2 ? this.#level : line.y + way * (1 - Math.exp(-seconds * 14))
+    const swung = this.#plumb.step(seconds, view.pull)
+    return strung || laid || swung || way !== 0
+  }
+
+  #lay(seconds: number, wanted: number): boolean {
     const blocks = this.#blocks
     const due = wanted * blocks.length
     let moving = false
@@ -223,7 +268,7 @@ export class Wall {
   }
 
   #land(block: Block) {
-    const { from, string, to } = this.line
+    const { from, string, to } = this.#line
     const middle = block.x + block.width / 2
     string.strike(clamp((middle - from) / (to - from || 1), 0.1, 0.9), block.text ? 7 : 2)
     const grains = block.text ? 26 : 8
@@ -244,7 +289,7 @@ export class Wall {
     }
   }
 
-  paint(ctx: CanvasRenderingContext2D, density: number) {
+  paint(ctx: CanvasRenderingContext2D, density: number, bob: HTMLCanvasElement) {
     const { course } = this.plan
     // What the wall throws on the ground in front of it.
     for (const block of this.#blocks) {
@@ -283,6 +328,8 @@ export class Wall {
       ctx.fill()
     }
     ctx.globalAlpha = 1
+    this.#line.paint(ctx)
+    this.#plumb.paint(ctx, bob)
   }
 
   #paintRopes(ctx: CanvasRenderingContext2D, { lift, width, x }: Block, y: number) {
