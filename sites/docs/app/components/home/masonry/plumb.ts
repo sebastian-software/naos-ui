@@ -19,7 +19,7 @@ export class Plumb {
   readonly #line: StrungLine
   #payout = 0
   readonly #shake = new TautString()
-  #tied = Number.NaN
+  #tied = 0
   /** Where on the line it hangs. */
   x = 0
 
