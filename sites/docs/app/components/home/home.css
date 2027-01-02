@@ -35,7 +35,9 @@ html:has(.naos-home) :focus-visible {
 }
 
 .naos-home {
+  position: relative;
   container-type: inline-size;
+  isolation: isolate;
   --cord-gap: 3.1rem;
   --cord-width: 3px;
   --cord: repeating-linear-gradient(
@@ -45,11 +47,15 @@ html:has(.naos-home) :focus-visible {
   );
   --pin: radial-gradient(circle, var(--kr-color-clay-deep) 4.5px, transparent 5px);
   --columns-gap: 4rem;
+  --course: 3rem;
 }
 
 .naos-home > * {
   --edge: calc(max(0px, (100cqw - var(--kr-layout-page)) / 2) + min(6cqw, 4.6667rem));
   --middle: calc(50cqw + var(--columns-gap) / 2);
+  --far: calc(100cqw - var(--edge) - var(--cord-width));
+  /* Where the cord hangs when it isn't on the left. */
+  --other: var(--middle);
 }
 
 .naos-home *,
@@ -247,41 +253,61 @@ html:has(.naos-home) :focus-visible {
 
 /* --- The cord ------------------------------------------------------------ */
 
-/* A stretch of cord from --from down, across to --to, and down again, pinned at both corners. */
-.turn,
-.opening__drop {
-  height: 6.5rem;
+/* A stretch of cord from --from down, across to --to, and down again, pinned at both corners.
+ * The script reads the corners from the two marks. */
+.turn {
+  --turn: 6.5rem;
+  --cross: calc(var(--turn) / 2);
+  position: relative;
+  height: var(--turn);
+}
+
+.turn__cord {
+  position: absolute;
+  inset: 0;
   background:
-    var(--pin) calc(var(--from) - 4.5px) 50% / 12px 12px,
-    var(--pin) calc(var(--to) - 4.5px) 50% / 12px 12px,
-    var(--cord) var(--from) 0 / var(--cord-width) 50%,
-    var(--cord) var(--left) 50% / var(--across) var(--cord-width),
-    var(--cord) var(--to) 100% / var(--cord-width) 50%;
+    var(--pin) calc(var(--from) - 4.5px) calc(var(--cross) - 4.5px) / 12px 12px,
+    var(--pin) calc(var(--to) - 4.5px) calc(var(--cross) - 4.5px) / 12px 12px,
+    var(--cord) var(--from) 0 / var(--cord-width) var(--cross),
+    var(--cord) var(--left) var(--cross) / var(--across) var(--cord-width),
+    var(--cord) var(--to) 100% / var(--cord-width) calc(var(--turn) - var(--cross));
   background-repeat: no-repeat;
+}
+
+.turn__cord::before,
+.turn__cord::after {
+  position: absolute;
+  top: var(--cross);
+  left: var(--from);
+  content: "";
+}
+
+.turn__cord::after {
+  left: var(--to);
 }
 
 .turn--right {
   --from: var(--edge);
-  --to: var(--middle);
+  --to: var(--other);
   --left: var(--edge);
-  --across: calc(var(--middle) - var(--edge));
+  --across: calc(var(--other) - var(--edge));
 }
 
 .turn--left {
-  --from: var(--middle);
+  --from: var(--other);
   --to: var(--edge);
   --left: var(--edge);
-  --across: calc(var(--middle) - var(--edge));
+  --across: calc(var(--other) - var(--edge));
 }
 
 .opening__drop {
+  --turn: 8rem;
   --from: 62cqw;
   --to: var(--edge);
   --left: var(--edge);
   --across: calc(62cqw - var(--edge));
   grid-column: 1 / -1;
   width: 100cqw;
-  height: 8rem;
   margin-left: calc(-1 * var(--edge));
 }
 
@@ -294,6 +320,7 @@ html:has(.naos-home) :focus-visible {
 
 .stop__columns::before,
 .stop__below::before,
+.stand::before,
 .yard::before,
 .compared::before {
   position: absolute;
@@ -305,7 +332,7 @@ html:has(.naos-home) :focus-visible {
 }
 
 .stop--right .stop__columns::before {
-  left: var(--middle);
+  left: var(--other);
 }
 
 /* A pin where the cord starts again, and one where it ends. */
@@ -326,6 +353,152 @@ html:has(.naos-home) :focus-visible {
 
 .compared::after {
   bottom: -6px;
+}
+
+/* --- The building site --------------------------------------------------- */
+
+/* Walls, sheet and door are drawn by script. Without one, and in print, they aren't there. */
+.site-sheet,
+.wall,
+.stand,
+.gate__wall {
+  display: none;
+}
+
+.naos-home .gate__photo img {
+  height: clamp(16rem, 42cqw, 38rem);
+  object-fit: cover;
+  object-position: 50% 62%;
+}
+
+@media screen and (scripting: enabled) {
+  .wall {
+    position: relative;
+    display: block;
+    height: calc(var(--courses) * var(--course));
+  }
+
+  /* Where the line for the courses is tied. */
+  .wall::before,
+  .wall::after {
+    position: absolute;
+    left: var(--edge);
+    content: "";
+  }
+
+  .wall::after {
+    left: var(--far);
+  }
+
+  /* The blocks fall through the room above the wall. */
+  .wall canvas {
+    position: absolute;
+    top: calc(-1.7 * var(--course));
+    left: 0;
+    pointer-events: none;
+  }
+
+  .stand {
+    position: relative;
+    display: block;
+    padding-top: calc(1.7 * var(--course));
+  }
+
+  .turn--walled {
+    --turn: calc(2 * var(--course) + 9.5rem);
+    --cross: calc(4.5rem - 2px);
+  }
+
+  .turn--walled .wall {
+    top: 4.5rem;
+  }
+
+  /* The cord's sheet lies between the sections' grounds and what stands on them. */
+  .site-sheet {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    display: block;
+    pointer-events: none;
+  }
+
+  .naos-home
+    :is(
+      .slip,
+      .stop__text,
+      .stop__media,
+      .stop__below > *,
+      .weighed__inner > *,
+      .entered__inner > *,
+      .yard > *,
+      .compared > *
+    ) {
+    position: relative;
+    z-index: 2;
+  }
+
+  /* The browser may not hold on to what the script moves. Chrome would, and that stops its way back
+   * to the place where the reader left the page. */
+  .site-sheet,
+  .wall,
+  .gate {
+    overflow-anchor: none;
+  }
+
+  /* The drawn cord takes the place of the one from this stylesheet. */
+  .is-raised .turn__cord,
+  .is-raised [data-cord="run"]::before {
+    background: none;
+  }
+
+  .is-raised .hinge + .stop::before,
+  .is-raised .compared::after {
+    display: none;
+  }
+}
+
+@media screen and (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  /* The stage begins under the end of the stop above it, as its upper part is empty at first. */
+  .gate {
+    height: 250vh;
+    height: 250lvh;
+    margin-top: -16vh;
+  }
+
+  .gate__stage {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100lvh;
+    overflow: clip;
+  }
+
+  .gate__photo {
+    display: block;
+    height: 100%;
+  }
+
+  /* masonry/gate.ts knows this crop: it sets the door in front of the one in the photo. */
+  .naos-home .gate__photo img {
+    height: 100%;
+    object-position: 32% 50%;
+  }
+
+  .gate__wall {
+    position: absolute;
+    inset: 0;
+    display: block;
+    pointer-events: none;
+  }
+}
+
+/* On paper the photo is whole again, whatever the script has made of it. */
+@media print {
+  .gate__photo {
+    clip-path: none !important;
+    transform: none !important;
+  }
 }
 
 /* --- Stops --------------------------------------------------------------- */
@@ -605,6 +778,18 @@ html:has(.naos-home) :focus-visible {
   content: "";
 }
 
+.weighed,
+.entered {
+  --cord-tone: light;
+}
+
+/* The family's label that waits to be reached is made for the green. */
+.weighed .stop__label:not([data-reached]) > p > span {
+  background: var(--kr-color-clay-deep);
+  box-shadow: inset 0 0 0 2.2px var(--kr-color-clay-light);
+  color: var(--kr-color-clay-light);
+}
+
 .weighed__text {
   display: grid;
   gap: 1.15rem;
@@ -786,12 +971,6 @@ html:has(.naos-home) :focus-visible {
 }
 
 /* --- VI Entered ---------------------------------------------------------- */
-
-.naos-home .entered__photo img {
-  height: clamp(16rem, 42cqw, 38rem);
-  object-fit: cover;
-  object-position: 50% 62%;
-}
 
 .entered__inner {
   position: relative;
@@ -1127,6 +1306,11 @@ html:has(.naos-home) :focus-visible {
 @media screen and (max-width: 59.9375em) {
   .naos-home {
     --cord-gap: 2.1rem;
+    --course: 2.35rem;
+  }
+
+  .naos-home > * {
+    --other: var(--far);
   }
 
   .opening {
@@ -1151,12 +1335,16 @@ html:has(.naos-home) :focus-visible {
     padding: 1.2rem 1.2rem 1.3rem;
   }
 
-  .opening__drop,
-  .turn {
-    --from: var(--edge);
-    --to: var(--edge);
-    --across: 0px;
-    height: 3rem;
+  /* Room below the crossing, so the bob swings over clear of the text. */
+  .turn:not(.turn--walled) {
+    --turn: 7rem;
+    --cross: 2.4rem;
+  }
+
+  /* From under the slip, on the other side. */
+  .opening__drop {
+    --from: calc(var(--far) - 1.6rem);
+    --across: calc(var(--from) - var(--edge));
   }
 
   .stop .stop__columns,
@@ -1170,8 +1358,31 @@ html:has(.naos-home) :focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .stop--right .stop__columns::before {
-    left: var(--edge);
+  /* The cord hangs on the right of these stops, so the text makes room for it there. */
+  .stop--right .stop__text {
+    padding: 0 var(--cord-gap) 0 0;
+  }
+
+  .stop--right .stop__label {
+    justify-self: end;
+    margin-right: calc(-1 * var(--cord-gap));
+  }
+
+  /* The family's label docks with its numeral on the left. Here it is turned round. */
+  .stop--right .stop__label > p > span {
+    left: 1.15rem;
+    flex-direction: row-reverse;
+  }
+
+  .stop--right .stop__label > p > span > [aria-hidden] {
+    border-right: 0;
+    border-left: 1.5px solid color-mix(in srgb, currentColor 45%, transparent);
+  }
+
+  .naos-home .stop--right .block {
+    justify-self: end;
+    margin-inline: 0 calc(-1 * var(--cord-gap) - 0.9rem);
+    padding-inline: 1.2rem calc(var(--cord-gap) + 0.9rem);
   }
 
   .stop--right .stop__text,
@@ -1184,9 +1395,8 @@ html:has(.naos-home) :focus-visible {
     padding: 2.4rem 0 0 var(--cord-gap);
   }
 
-  .naos-home :is(.photo--bleed, .photo--bleed-right) img {
-    width: calc(100% + var(--edge));
-    margin-left: 0;
+  .stop--right .stop__media {
+    padding: 2.4rem var(--cord-gap) 0 0;
   }
 
   .also,

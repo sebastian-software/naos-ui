@@ -3,6 +3,7 @@
 import { Card, Cards, Sign, Surface } from "kerameikos/ui"
 
 import { REPOSITORY, withBase } from "../../site"
+import { Gate } from "./BuildingSite"
 import { Also, AlsoItem, Block, Note, Photo, Stop, StopLabel, Tablet } from "./parts"
 import { Workbench } from "./Workbench"
 
@@ -15,15 +16,7 @@ function Entered() {
       id="entered"
       aria-labelledby="entered-title"
     >
-      <Photo
-        name="doorway"
-        widths={[1100, 2000]}
-        height={733}
-        sizes="100vw"
-        className="entered__photo"
-        alt="A woman steps through the doorway into the finished stone room, seen from inside. Sunlight falls across the floor."
-      />
-      <div className="entered__inner">
+      <div className="entered__inner" data-cord="run">
         <div className="entered__text">
           <StopLabel name="Entered" number={6} tone="light" />
           <h2 id="entered-title">
@@ -37,6 +30,22 @@ function Entered() {
         <Workbench />
       </div>
     </Surface>
+  )
+}
+
+/** The finished wall with its door. The reader goes through it into the photo. */
+function Doorway() {
+  return (
+    <Gate>
+      <Photo
+        name="doorway"
+        widths={[1100, 2000]}
+        height={733}
+        sizes="max(100vw, 150vh)"
+        className="gate__photo"
+        alt="A woman steps through the doorway into the finished stone room, seen from inside. Sunlight falls across the floor."
+      />
+    </Gate>
   )
 }
 
@@ -254,7 +263,7 @@ const YARD = [
 
 function Extended() {
   return (
-    <section className="yard" id="extended" aria-labelledby="extended-title">
+    <section className="yard" data-cord="run" id="extended" aria-labelledby="extended-title">
       <div className="yard__text">
         <p className="bridge">One calculator is rarely the end of it.</p>
         <StopLabel name="Extended" number={10} />
@@ -286,7 +295,7 @@ function Checked() {
       id="checked"
       number={11}
       name="Checked"
-      side="left"
+      side="right"
       bridge="A site like this has to run for years, often without you. So look at the foundation first."
       title="What you can check before you build on it."
       media={
@@ -295,7 +304,7 @@ function Checked() {
           widths={[1100, 2000]}
           height={733}
           sizes="(min-width: 960px) 50vw, 100vw"
-          className="photo photo--bleed-right"
+          className="photo photo--bleed"
           alt="The finished building: a small limestone chamber with a tiled roof between old olive trees."
         />
       }
@@ -367,7 +376,7 @@ const NEIGHBORS = [
 
 function Compared() {
   return (
-    <section className="compared" id="compared" aria-labelledby="compared-title">
+    <section className="compared" data-cord="run" id="compared" aria-labelledby="compared-title">
       <div className="compared__text">
         <p className="bridge">Not every stone fits every wall. Ours neither.</p>
         <StopLabel name="Compared" number={12} />
@@ -483,6 +492,7 @@ function Questions() {
 export function SecondHalf() {
   return (
     <>
+      <Doorway />
       <Entered />
       <Hinge />
       <Sheltered />
