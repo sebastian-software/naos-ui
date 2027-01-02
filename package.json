@@ -1,6 +1,6 @@
 {
   "name": "naos-workspace",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "private": true,
   "description": "Rust/OXC-powered TSX compiler for Naos native interface elements.",
   "license": "Apache-2.0",

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.2](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.2.1...naos-ui-v2.2.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **compiler:** let libraries type the tag of a subclassed `define: false` component ([#678](https://github.com/sebastian-software/naos-ui/issues/678)) ([3b8d87f](https://github.com/sebastian-software/naos-ui/commit/3b8d87ff517a576b6ae3c8d547e73fa8280147db))
+
 ## [2.2.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.2.0...naos-ui-v2.2.1) (2027-01-01)
 
 

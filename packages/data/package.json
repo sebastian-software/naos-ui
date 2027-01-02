@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/data",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Platform-native data resources for Naos and Custom Element applications.",
   "license": "Apache-2.0",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/vite",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Vite plugin for compiling Naos native interface elements.",
   "license": "Apache-2.0",
   "type": "module",
