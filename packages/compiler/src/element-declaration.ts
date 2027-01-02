@@ -12,6 +12,11 @@ export type NaosPropKind = "boolean" | "number" | "rich" | "string"
 export type NaosElementDeclarationInput = {
   className: string
   exportName?: string | null
+  /**
+   * Whether the module registers the element itself. With `false`, the
+   * declaration has no `HTMLElementTagNameMap` entry. Defaults to `true`.
+   */
+  define?: boolean
   formAssociated?: boolean
   formModel?: string | null
   tagName: string
@@ -147,7 +152,8 @@ function isSelfContainedType(type: string): boolean {
  * Naos component: the element class with typed properties, typed
  * `addEventListener`/`removeEventListener` overloads for the component's
  * `event()` declarations, the module exports matching the generated
- * JavaScript, and the global `HTMLElementTagNameMap` augmentation.
+ * JavaScript, and the global `HTMLElementTagNameMap` augmentation unless
+ * `define` is `false`.
  *
  * The class name itself is exported as a type only, because the generated
  * JavaScript exports the class under `exportName` and as the default.
@@ -239,14 +245,18 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   }
   lines.push(`export default ${className};`, ``)
 
-  lines.push(
-    `declare global {`,
-    `  interface HTMLElementTagNameMap {`,
-    `    ${JSON.stringify(tagName)}: ${className};`,
-    `  }`,
-    `}`,
-    ``,
-  )
+  // Without registration, the tag belongs to whoever registers it, such as a
+  // subclass. TypeScript rejects a second entry with another class.
+  if (input.define !== false) {
+    lines.push(
+      `declare global {`,
+      `  interface HTMLElementTagNameMap {`,
+      `    ${JSON.stringify(tagName)}: ${className};`,
+      `  }`,
+      `}`,
+      ``,
+    )
+  }
 
   return lines.join("\n")
 }

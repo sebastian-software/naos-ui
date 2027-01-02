@@ -648,6 +648,9 @@ pub struct TransformResult {
     pub export_name: Option<String>,
     /// Whether the component renders into a shadow root.
     pub shadow: bool,
+    /// Whether the module registers the element itself; `false` with the
+    /// component option `define: false`.
+    pub define: bool,
     /// Whether the component declares a native form control.
     pub form_associated: bool,
     /// Optional native live/default property model.

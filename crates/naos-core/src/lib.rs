@@ -1738,6 +1738,7 @@ mod tests {
           export function Field() { return <input />; }
         "#;
         let result = transform_component_module(source, "field.wc.tsx").expect("compile field");
+        assert!(!result.define);
         assert!(!result.code.contains("__naosDefineComponent(\""));
         assert!(result.code.contains("delegatesFocus: true"));
         assert!(

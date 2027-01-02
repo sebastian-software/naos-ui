@@ -52,6 +52,16 @@ describe("renderNaosElementDeclaration", () => {
     }
   })
 
+  it("leaves the tag map to whoever registers an element with `define: false`", () => {
+    const component = { className: "AcmeCardElement", exportName: "AcmeCard", tagName: "acme-card" }
+    const registered = renderNaosElementDeclaration({ ...component, define: true })
+    const unregistered = renderNaosElementDeclaration({ ...component, define: false })
+
+    expect(registered).toBe(renderNaosElementDeclaration(component))
+    expect(unregistered).not.toContain("declare global")
+    expect(unregistered).toBe(registered.slice(0, registered.indexOf("\ndeclare global")))
+  })
+
   it("omits event plumbing for components without typed events", () => {
     const declaration = renderNaosElementDeclaration({
       className: "AcmePlainElement",
@@ -282,8 +292,40 @@ describe("renderNaosElementDeclaration output", () => {
         }),
       ],
       [
+        "/project/field.d.ts",
+        renderNaosElementDeclaration({
+          className: "AcmeFieldElement",
+          define: false,
+          exportName: "AcmeField",
+          tagName: "acme-field",
+          props: [
+            { propName: "label", attributeName: "label", kind: "string", defaultValue: '""' },
+          ],
+        }),
+      ],
+      [
+        // A library registers its subclass under the component's own tag.
+        "/project/fancy-field.ts",
+        [
+          'import { AcmeField } from "./field.js"',
+          "export class FancyField extends AcmeField {",
+          "  clear(): void {",
+          '    this.label = ""',
+          "  }",
+          "}",
+          'customElements.define("acme-field", FancyField)',
+          "declare global {",
+          "  interface HTMLElementTagNameMap {",
+          '    "acme-field": FancyField',
+          "  }",
+          "}",
+        ].join("\n"),
+      ],
+      [
         "/project/consumer.ts",
         [
+          'import "./fancy-field.js"',
+          'document.createElement("acme-field").clear()',
           'import type { AcmeCardElement } from "./card.js"',
           'import { AcmeCard } from "./card.js"',
           'const card: AcmeCardElement = document.createElement("acme-card")',

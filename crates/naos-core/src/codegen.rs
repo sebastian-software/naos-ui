@@ -239,6 +239,7 @@ pub fn transform_component_module_with_mode(
         class_name: module.class_name.clone(),
         export_name: module.export_name.clone(),
         shadow: module.options.shadow,
+        define: module.options.define,
         form_associated: !module.form_controls.is_empty(),
         form_model: module
             .form_controls

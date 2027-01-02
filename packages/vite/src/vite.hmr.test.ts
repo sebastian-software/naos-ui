@@ -41,6 +41,7 @@ function stubPassThroughBindings(): void {
       code: request.source,
       events: [{ detailType: "number", eventName: "change", localName: "change" }],
       exportName: "AppCounter",
+      define: true,
       formAssociated: false,
       hasChanged: true,
       packageName: "naos-hmr-fixture",

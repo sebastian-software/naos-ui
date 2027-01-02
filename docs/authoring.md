@@ -245,7 +245,18 @@ export const options = {
 } satisfies ComponentOptions
 ```
 
-* `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag.
+* `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag. The component's generated type declarations then have no `HTMLElementTagNameMap` entry, so add one for the class you register:
+
+  ```ts snippet
+  customElements.define("acme-text-field", TextField)
+
+  declare global {
+    interface HTMLElementTagNameMap {
+      "acme-text-field": TextField
+    }
+  }
+  ```
+
 * `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
 * `reflect`: primitive props whose JavaScript updates reflect back to DOM attributes on the host element. Defaults to `false` (no automatic outbound reflection; inbound HTML attributes still update primitive props). Pass a static list of declared primitive prop names (for example `reflect: ["active", "label"]`) to reflect only those attributes, or `reflect: true` to reflect all primitive props.
 * `styles`: string expressions compiled into one shared constructable

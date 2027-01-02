@@ -32,6 +32,7 @@ function createBindings(coreVersion = compilerPackageVersion): NativeBindings {
   const transformComponent: NativeBindings["transformComponent"] = () => ({
     className: "CounterElement",
     code: "",
+    define: true,
     formAssociated: false,
     hasChanged: false,
     packageName: "@naos-ui/test",

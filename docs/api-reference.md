@@ -303,6 +303,7 @@ type TransformComponentResult = {
   className: string
   exportName?: string
   shadow: boolean
+  define: boolean
   formAssociated: boolean
   formModel?: string
   props: NativePropDefinition[] // { propName, attributeName, kind, defaultValue }
@@ -314,7 +315,7 @@ type TransformComponentResult = {
 `hasChanged` is `true` when the generated code differs from the input module
 source. `styleImports` lists the `?inline` CSS imports the compiler saw, so
 build integrations can resolve and watch them without re-parsing the source.
-`props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
+`define`, `props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
 records only the component identity. `domBackend` defaults to `"imperative"`; `"template"` requires a
 whole-component parser-safe shape, while `"auto"` selects templates only when
 the raw generated module is at least 5% smaller.
