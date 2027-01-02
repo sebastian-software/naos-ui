@@ -150,6 +150,7 @@ export class Wall {
   string(from: number, to: number, bob: number) {
     Object.assign(this.#line, { from, to })
     this.#plumb.x = bob
+    this.#plumb.settle()
   }
 
   /** Takes the wall down again, so that it is built anew for the next time it is seen. */
@@ -164,6 +165,7 @@ export class Wall {
       block.lift = block.text ? 150 : this.plan.course * 1.7
     }
     this.#line.y = this.#level
+    this.#plumb.settle()
   }
 
   finish() {
